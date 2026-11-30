@@ -305,6 +305,29 @@ public class HfsPlusFileSystemTest
         }
     }
 
+    @Test
+    public void testHardLinksToCompressedFileHaveNoSlackSpace() throws Exception
+    {
+        File testFile = FileSystemTestUtils.getTestFile("org/jnode/fs/hfsplus/compressed-hardlinks.dd");
+        try (FileDevice device = new FileDevice(testFile, "r"))
+        {
+            HfsPlusFileSystemType type = fss.getFileSystemType(HfsPlusFileSystemType.ID);
+            HfsPlusFileSystem fs = type.create(device, true);
+            FSDirectory root = fs.getRootEntry().getDirectory();
+
+            // The two links read the zlib-compressed iNode24, which has no slack of its own.
+            assertThat(((HfsPlusFile) root.getEntry("coffee.txt").getFile()).getSlackSpace().length, is(0));
+            assertThat(((HfsPlusFile) root.getEntry("coffee-again.txt").getFile()).getSlackSpace().length, is(0));
+
+            // An ordinary file on the same volume still has slack.
+            assertThat(((HfsPlusFile) root.getEntry("i-own-you.jpg").getFile()).getSlackSpace().length, is(greaterThan(0)));
+        }
+        finally
+        {
+            testFile.delete();
+        }
+    }
+
     @Ignore("failing test")
     @Test
     public void testDiskWithLargeCompressedFile() throws Exception
