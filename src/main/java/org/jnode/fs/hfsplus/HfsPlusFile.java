@@ -214,7 +214,9 @@ public class HfsPlusFile implements FSFile, FSFileSlackSpace, FSFileStreams {
 
     @Override
     public byte[] getSlackSpace() throws IOException {
-        if (isCompressed()) {
+        // A hard link's data is its inode's, and the link's own record is never flagged compressed: test the inode.
+        HfsPlusFile dataFile = isHardLinked() ? getHardLinkFile() : this;
+        if (dataFile.isCompressed()) {
             return new byte[0];
         }
 
