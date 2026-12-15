@@ -25,6 +25,13 @@ import org.jnode.util.BigEndian;
 
 public class CatalogThread {
 
+    /**
+     * The size version 2.0.3 copied for every thread record, whatever the record's real length.
+     *
+     * @deprecated no longer used: a thread record is read to the length of its name. Kept so that code compiled against
+     *     version 2.0.3 still links.
+     */
+    @Deprecated
     public static final int CATALOG_THREAD_SIZE = 512;
 
     /**
@@ -33,13 +40,18 @@ public class CatalogThread {
     static final int MAX_NAME_LENGTH = 255;
 
     /**
+     * The size of the fields before the name: record type (2), reserved (2), parent ID (4), name length (2).
+     */
+    private static final int NAME_OFFSET = 10;
+
+    /**
      * The catalog thread record type. Can be a file or a folder.
      */
     private int recordType;
 
     /**
-     * the catalog node id of the file or folder referenced by the thread
-     * record.
+     * the catalog node id of the parent folder of the file or folder referenced
+     * by the thread record.
      */
     private CatalogNodeId parentId;
 
@@ -51,14 +63,23 @@ public class CatalogThread {
     /**
      * Create catalog thread from existing data.
      *
-     * @param src byte array contains catalog thread data.
+     * @param src byte array contains catalog thread data. A thread record on disk holds only as many name characters
+     *            as its name has: from 10 bytes to 520 (a name of 255 characters).
+     * @throws IllegalArgumentException if the data is too short for the fields, or its name length is over
+     *            255 or runs past the end of the data: a damaged record.
      */
     public CatalogThread(final byte[] src) {
-        byte[] data = new byte[512];
-        System.arraycopy(src, 0, data, 0, CATALOG_THREAD_SIZE);
-        recordType = BigEndian.getInt16(data, 0);
-        parentId = new CatalogNodeId(data, 4);
-        nodeName = new HfsUnicodeString(data, 8);
+        if (src.length < NAME_OFFSET) {
+            throw new IllegalArgumentException("Catalog thread record too short: " + src.length + " bytes");
+        }
+        int nameLength = BigEndian.getUInt16(src, NAME_OFFSET - 2);
+        if (nameLength > MAX_NAME_LENGTH || NAME_OFFSET + nameLength * 2 > src.length) {
+            throw new IllegalArgumentException("Catalog thread record name length " + nameLength +
+                " does not fit its " + src.length + " bytes");
+        }
+        recordType = BigEndian.getInt16(src, 0);
+        parentId = new CatalogNodeId(src, 4);
+        nodeName = new HfsUnicodeString(src, NAME_OFFSET - 2);
     }
 
     /**
