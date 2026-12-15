@@ -39,6 +39,16 @@ public class CatalogFile {
     public static final int RECORD_TYPE_FILE_THREAD = 0x0004;
     public static final int FLAGS_HARDLINK_CHAIN = 0x0020;
 
+    /**
+     * The file type set on file hardlinks - 'hlnk'.
+     */
+    public static final int HARDLINK_FILE_TYPE = 0x686c6e6b;
+
+    /**
+     * The creator set on file hardlinks - 'hfs+'.
+     */
+    public static final int HARDLINK_FILE_CREATOR = 0x6866732b;
+
     public static final int CATALOG_FILE_SIZE = 248;
     /**
      * catalog record type, always RECORD_TYPE_FILE

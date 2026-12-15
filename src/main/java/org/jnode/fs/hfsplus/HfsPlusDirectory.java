@@ -151,6 +151,13 @@ public class HfsPlusDirectory implements FSDirectory, FSDirectoryId {
         return Long.toString(folder.getFolderId().getId());
     }
 
+    /**
+     * @return the folder's CNID.
+     */
+    CatalogNodeId getFolderId() {
+        return folder.getFolderId();
+    }
+
     @Override
     public Iterator<? extends FSEntry> iterator() throws IOException {
         checkEntriesLoaded();

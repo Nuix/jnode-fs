@@ -28,6 +28,11 @@ public class CatalogThread {
     public static final int CATALOG_THREAD_SIZE = 512;
 
     /**
+     * The most characters in an HFS+ node name.
+     */
+    static final int MAX_NAME_LENGTH = 255;
+
+    /**
      * The catalog thread record type. Can be a file or a folder.
      */
     private int recordType;
@@ -69,6 +74,20 @@ public class CatalogThread {
         this.recordType = type;
         this.parentId = parent;
         this.nodeName = name;
+    }
+
+    /**
+     * @return the CNID of the folder that holds the file or folder the thread record refers to.
+     */
+    public CatalogNodeId getParentId() {
+        return parentId;
+    }
+
+    /**
+     * @return the name of the file or folder the thread record refers to.
+     */
+    public HfsUnicodeString getNodeName() {
+        return nodeName;
     }
 
     /**

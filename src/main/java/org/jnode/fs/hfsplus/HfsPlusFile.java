@@ -202,6 +202,17 @@ public class HfsPlusFile implements FSFile, FSFileSlackSpace, FSFileStreams {
         return hardLinkFile;
     }
 
+    /**
+     * Checks whether no hard link inode was found for this file, which therefore reads its own data instead.
+     *
+     * <p>Not implemented yet: always {@code false}, as version 2.0.3 never resolved a file to its own data.</p>
+     *
+     * @return {@code false}.
+     */
+    public boolean isHardLinkTargetUnresolved() {
+        return false;
+    }
+
     @Override
     public boolean isValid() {
         return entry.isValid();
