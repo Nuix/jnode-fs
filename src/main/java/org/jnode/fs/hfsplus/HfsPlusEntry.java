@@ -30,6 +30,7 @@ import org.jnode.fs.FSFile;
 import org.jnode.fs.FileSystem;
 import org.jnode.fs.hfsplus.catalog.CatalogFile;
 import org.jnode.fs.hfsplus.catalog.CatalogFolder;
+import org.jnode.fs.hfsplus.catalog.CatalogKey;
 import org.jnode.fs.hfsplus.tree.LeafRecord;
 import org.jnode.fs.spi.AbstractFSEntry;
 import org.jnode.fs.spi.UnixFSAccessRights;
@@ -215,6 +216,17 @@ public class HfsPlusEntry implements FSEntry, FSEntryCreated, FSEntryLastAccesse
 
     public byte[] getData() {
         return this.record.getData();
+    }
+
+    /**
+     * Checks whether this entry is in the directory, by the parent CNID of its catalog key: an entry made from a
+     * catalog record may have no parent entry. Every entry's record comes from the catalog, keyed by a catalog key.
+     *
+     * @param directory the directory.
+     * @return {@code true} if this entry's record is keyed under the directory.
+     */
+    boolean isIn(HfsPlusDirectory directory) {
+        return ((CatalogKey) record.getKey()).getParentId().getId() == directory.getFolderId().getId();
     }
 
     @Override
