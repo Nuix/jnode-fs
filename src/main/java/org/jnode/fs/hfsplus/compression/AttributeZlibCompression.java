@@ -26,9 +26,10 @@ public class AttributeZlibCompression implements HfsPlusCompression {
     private final DecmpfsDiskHeader decmpfsDiskHeader;
 
     /**
-     * The uncompressed copy of the data.
+     * The uncompressed copy of the data, set once decoded, or once decoding it failed: later reads then get what was
+     * decoded before the damage, and zeros after it. Each read takes its own view of it.
      */
-    private ByteBuffer uncompressed;
+    private volatile ByteBuffer uncompressed;
 
     /**
      * Creates a new instance.
@@ -43,32 +44,41 @@ public class AttributeZlibCompression implements HfsPlusCompression {
 
     @Override
     public void read(HfsPlusFileSystem fs, long fileOffset, ByteBuffer dest) throws IOException {
-        if (uncompressed == null) {
+        ByteBuffer data = uncompressed;
+        if (data == null) {
             ByteBuffer compressed = ByteBuffer.allocate((int) attributeData.getSize() - DecmpfsDiskHeader.LENGTH);
             attributeData.read(fs, DecmpfsDiskHeader.LENGTH, compressed);
-            uncompressed = ByteBuffer.allocate((int) decmpfsDiskHeader.getUncompressedSize());
+            data = ByteBuffer.allocate((int) decmpfsDiskHeader.getUncompressedSize());
 
-            if (compressed.array()[0] == (byte) 0xff) {
-                // 0xff seems to be a marker for uncompressed data. Skip this byte any just copy the data out.
-                // I have no idea why they didn't use 'CMP_Type1' which is meant for uncompressed data according to the
-                // headers
-                compressed.position(1);
-                uncompressed.put(compressed);
-            } else {
-                Inflater inflater = new Inflater();
-                inflater.setInput(compressed.array());
+            try {
+                if (compressed.array()[0] == (byte) 0xff) {
+                    // 0xff seems to be a marker for uncompressed data. Skip this byte any just copy the data out.
+                    // I have no idea why they didn't use 'CMP_Type1' which is meant for uncompressed data according to
+                    // the headers
+                    compressed.position(1);
+                    // A damaged size can be less than what is stored: keep what fits
+                    compressed.limit(Math.min(compressed.capacity(), 1 + data.capacity()));
+                    data.put(compressed);
+                } else {
+                    Inflater inflater = new Inflater();
+                    inflater.setInput(compressed.array());
 
-                try {
-                    inflater.inflate(uncompressed.array());
-                } catch (DataFormatException e) {
-                    throw new IllegalStateException("Error uncompressing data", e);
+                    try {
+                        inflater.inflate(data.array());
+                    } catch (DataFormatException e) {
+                        throw new IllegalStateException("Error uncompressing data", e);
+                    }
                 }
+            } finally {
+                uncompressed = data;
             }
         }
 
-        uncompressed.position((int) fileOffset);
-        uncompressed.limit(Math.min(uncompressed.capacity(), uncompressed.position() + dest.remaining()));
-        dest.put(uncompressed);
+        ByteBuffer view = data.duplicate();
+        view.clear();
+        view.position((int) fileOffset);
+        view.limit(Math.min(view.capacity(), view.position() + dest.remaining()));
+        dest.put(view);
     }
 
     /**

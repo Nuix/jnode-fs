@@ -19,9 +19,10 @@ public class AttributeType1Compression implements HfsPlusCompression {
     private final AttributeData attributeData;
 
     /**
-     * The uncompressed copy of the data.
+     * The copy of the data, set once read, or once reading it failed: later reads then get what was read before the
+     * failure, and zeros after it. Each read takes its own view of it.
      */
-    private ByteBuffer uncompressed;
+    private volatile ByteBuffer uncompressed;
 
     /**
      * Creates a new instance.
@@ -34,15 +35,22 @@ public class AttributeType1Compression implements HfsPlusCompression {
 
     @Override
     public void read(HfsPlusFileSystem fs, long fileOffset, ByteBuffer dest) throws IOException {
-        if (uncompressed == null) {
+        ByteBuffer data = uncompressed;
+        if (data == null) {
             // 'Type1' is no compression, just copy the data out
-            uncompressed = ByteBuffer.allocate((int) attributeData.getSize() - DecmpfsDiskHeader.LENGTH);
-            attributeData.read(fs, DecmpfsDiskHeader.LENGTH, uncompressed);
+            data = ByteBuffer.allocate((int) attributeData.getSize() - DecmpfsDiskHeader.LENGTH);
+            try {
+                attributeData.read(fs, DecmpfsDiskHeader.LENGTH, data);
+            } finally {
+                uncompressed = data;
+            }
         }
 
-        uncompressed.position((int) fileOffset);
-        uncompressed.limit(Math.min(uncompressed.capacity(), uncompressed.position() + dest.remaining()));
-        dest.put(uncompressed);
+        ByteBuffer view = data.duplicate();
+        view.clear();
+        view.position((int) fileOffset);
+        view.limit(Math.min(view.capacity(), view.position() + dest.remaining()));
+        dest.put(view);
     }
 
     /**

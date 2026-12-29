@@ -70,7 +70,7 @@ public class HfsPlusFile implements FSFile, FSFileSlackSpace, FSFileStreams {
     /**
      * The attribute which contains the compressed file data if this file is compressed.
      */
-    private CompressedAttributeData compressedData;
+    private volatile CompressedAttributeData compressedData;
 
     public HfsPlusFile(HfsPlusEntry entry) {
         this(entry, false);

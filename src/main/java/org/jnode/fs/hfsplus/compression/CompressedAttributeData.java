@@ -35,7 +35,7 @@ public class CompressedAttributeData extends AttributeData implements Closeable 
     /**
      * The decompressor to use to read back the data.
      */
-    private HfsPlusCompression decompressor;
+    private volatile HfsPlusCompression decompressor;
 
     public CompressedAttributeData(HfsPlusFileSystem fs, HfsPlusFile file, AttributeData attributeData) {
         this.file = file;
