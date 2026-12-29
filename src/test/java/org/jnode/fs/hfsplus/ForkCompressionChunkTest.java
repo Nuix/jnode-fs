@@ -24,13 +24,10 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import org.jnode.driver.block.FileDevice;
 import org.jnode.fs.FileSystemTestUtils;
-import org.jnode.fs.hfsplus.catalog.CatalogFile;
-import org.jnode.fs.hfsplus.catalog.CatalogNodeId;
 import org.jnode.fs.hfsplus.compression.HfsPlusCompression;
 import org.jnode.fs.hfsplus.compression.LzvnForkCompression;
 import org.jnode.fs.hfsplus.compression.ZlibForkCompression;
 import org.jnode.fs.service.FileSystemService;
-import org.jnode.util.LittleEndian;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -44,8 +41,6 @@ import static org.junit.Assert.assertArrayEquals;
 public class ForkCompressionChunkTest
 {
     private static final int CHUNK = 0x10000;
-    private static final byte ZLIB_STORED = (byte) 0xff;
-    private static final byte LZVN_STORED = 0x06;
 
     private final byte[] content = new byte[CHUNK];
 
@@ -77,25 +72,25 @@ public class ForkCompressionChunkTest
     @Test
     public void testZlibPast2GiB() throws Exception
     {
-        assertReadsPast2GiB(new ZlibForkCompression(file(zlibFork(pastTwoGiB()))));
+        assertReadsPast2GiB(new ZlibForkCompression(CompressedForks.file(entry, CompressedForks.zlibFork(pastTwoGiB()))));
     }
 
     @Test
     public void testLzvnPast2GiB() throws Exception
     {
-        assertReadsPast2GiB(new LzvnForkCompression(file(lzvnFork(pastTwoGiB()))));
+        assertReadsPast2GiB(new LzvnForkCompression(CompressedForks.file(entry, CompressedForks.lzvnFork(pastTwoGiB()))));
     }
 
     @Test
     public void testZlibShortChunkIsZerosToItsEnd() throws Exception
     {
-        assertShortChunkIsZerosToItsEnd(new ZlibForkCompression(file(zlibFork(Arrays.copyOf(content, 10), content))));
+        assertShortChunkIsZerosToItsEnd(new ZlibForkCompression(CompressedForks.file(entry, CompressedForks.zlibFork(Arrays.copyOf(content, 10), content))));
     }
 
     @Test
     public void testLzvnShortChunkIsZerosToItsEnd() throws Exception
     {
-        assertShortChunkIsZerosToItsEnd(new LzvnForkCompression(file(lzvnFork(Arrays.copyOf(content, 10), content))));
+        assertShortChunkIsZerosToItsEnd(new LzvnForkCompression(CompressedForks.file(entry, CompressedForks.lzvnFork(Arrays.copyOf(content, 10), content))));
     }
 
     @Test
@@ -105,8 +100,8 @@ public class ForkCompressionChunkTest
         byte[] expected = Arrays.copyOf(content, 2 * CHUNK);
         System.arraycopy(content, 0, expected, CHUNK, CHUNK);
 
-        assertArrayEquals(expected, read(new ZlibForkCompression(file(zlibFork(tooLong, content))), 0, expected.length));
-        assertArrayEquals(expected, read(new LzvnForkCompression(file(lzvnFork(tooLong, content))), 0, expected.length));
+        assertArrayEquals(expected, read(new ZlibForkCompression(CompressedForks.file(entry, CompressedForks.zlibFork(tooLong, content))), 0, expected.length));
+        assertArrayEquals(expected, read(new LzvnForkCompression(CompressedForks.file(entry, CompressedForks.lzvnFork(tooLong, content))), 0, expected.length));
     }
 
     private void assertReadsPast2GiB(HfsPlusCompression compression) throws Exception
@@ -134,78 +129,10 @@ public class ForkCompressionChunkTest
         return chunks;
     }
 
-    private static byte[] zlibFork(byte[]... chunks)
-    {
-        // The number of chunks is at 0x104, then each chunk's offset from there and its length.
-        byte[] fork = new byte[0x108 + 8 * chunks.length + storedLength(chunks)];
-        LittleEndian.setInt32(fork, 0x104, chunks.length);
-        int offset = 0x108 + 8 * chunks.length;
-        for (int i = 0; i < chunks.length; i++)
-        {
-            int next = store(fork, offset, ZLIB_STORED, chunks[i]);
-            LittleEndian.setInt32(fork, 0x108 + 8 * i, offset - 0x104);
-            LittleEndian.setInt32(fork, 0x10c + 8 * i, next - offset);
-            offset = next;
-        }
-        return fork;
-    }
-
-    private static byte[] lzvnFork(byte[]... chunks)
-    {
-        // Each chunk's offset, then the end of the last one. The first is also the length of this table.
-        int offset = 4 * (chunks.length + 1);
-        byte[] fork = new byte[offset + storedLength(chunks)];
-        for (int i = 0; i < chunks.length; i++)
-        {
-            LittleEndian.setInt32(fork, 4 * i, offset);
-            offset = store(fork, offset, LZVN_STORED, chunks[i]);
-        }
-        LittleEndian.setInt32(fork, 4 * chunks.length, offset);
-        return fork;
-    }
-
-    private static int storedLength(byte[][] chunks)
-    {
-        return Arrays.stream(chunks).mapToInt(chunk -> chunk == null ? 0 : 1 + chunk.length).sum();
-    }
-
-    private static int store(byte[] fork, int offset, byte marker, byte[] chunk)
-    {
-        if (chunk == null)
-        {
-            return offset;
-        }
-        fork[offset] = marker;
-        System.arraycopy(chunk, 0, fork, offset + 1, chunk.length);
-        return offset + 1 + chunk.length;
-    }
-
     private static byte[] read(HfsPlusCompression compression, long offset, int length) throws Exception
     {
         ByteBuffer buffer = ByteBuffer.allocate(length);
         compression.read(null, offset, buffer);
         return buffer.array();
-    }
-
-    private HfsPlusFile file(byte[] resourceFork)
-    {
-        CatalogNodeId cnid = new CatalogNodeId(100);
-        HfsPlusForkData resources = new HfsPlusForkData(cnid, resourceFork.length, 0, 0)
-        {
-            @Override
-            public void read(HfsPlusFileSystem fileSystem, long offset, ByteBuffer buffer)
-            {
-                buffer.put(resourceFork, (int) offset, buffer.remaining());
-            }
-        };
-        CatalogFile catalogFile = new CatalogFile(0, cnid, null, resources);
-        return new HfsPlusFile(entry)
-        {
-            @Override
-            public CatalogFile getCatalogFile()
-            {
-                return catalogFile;
-            }
-        };
     }
 }

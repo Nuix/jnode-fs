@@ -43,9 +43,10 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /**
- * The compression types stored in the decmpfs attribute, on hand-built attributes: no test image holds types 1 and 7,
+ * The compression types stored in the decmpfs attribute, on hand-built attributes: no test image holds type 1,
  * a damaged stream, or a file large enough for threads to meet while it is decoded.
  */
 public class AttributeCompressionDecodeTest
@@ -125,14 +126,14 @@ public class AttributeCompressionDecodeTest
     }
 
     @Test
-    public void testNoDataAfterTheHeaderReadsAsZerosAfterTheFirstFailure() throws Exception
+    public void testNoDataAfterTheHeaderFailsEachRead() throws Exception
     {
         for (HfsPlusCompression compression : Arrays.asList(new AttributeZlibCompression(attribute(new byte[0]), header(100)),
                                                             new AttributeLzvnCompression(attribute(new byte[0]), header(100))))
         {
             assertThrows(ArrayIndexOutOfBoundsException.class, () -> read(compression, 0, 100));
 
-            assertArrayEquals(new byte[100], read(compression, 0, 100));
+            assertThrows(IOException.class, () -> read(compression, 0, 100));
         }
     }
 
@@ -144,9 +145,108 @@ public class AttributeCompressionDecodeTest
     }
 
     @Test
+    public void testDamagedSizeIsNotAllocated() throws Exception
+    {
+        for (HfsPlusCompression compression : Arrays.asList(new AttributeZlibCompression(attribute(deflate(content)), header(Integer.MAX_VALUE)),
+                                                            new AttributeLzvnCompression(attribute(stored(content)), header(Integer.MAX_VALUE))))
+        {
+            assertArrayEquals(content, read(compression, 0, content.length));
+            assertThrows("past what the stored data can decode to", IOException.class, () -> read(compression, 1L << 30, 10));
+            assertThrows("past the size", IllegalArgumentException.class, () -> read(compression, 1L << 32, 10));
+        }
+    }
+
+    @Test
+    public void testNegativeSizeIsNotAllocated() throws Exception
+    {
+        // As ints, both sizes would be 2 GiB
+        long negative = 0x800000007fffffffL;
+        AttributeData damaged = new AttributeData()
+        {
+            @Override
+            public long getSize()
+            {
+                return negative;
+            }
+
+            @Override
+            public void read(HfsPlusFileSystem fs, long fileOffset, ByteBuffer dest)
+            {
+                throw new AssertionError("Not read");
+            }
+        };
+
+        assertThrows(IOException.class, () -> read(new AttributeZlibCompression(attribute(deflate(content)), CompressedForks.header(negative)), 0, 10));
+        assertThrows(IOException.class, () -> read(new AttributeLzvnCompression(attribute(stored(content)), CompressedForks.header(negative)), 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> read(new AttributeZlibCompression(damaged, header(10)), 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> read(new AttributeLzvnCompression(damaged, header(10)), 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> read(new AttributeType1Compression.Factory().createDecompressor(null, damaged, header(10)), 0, 10));
+    }
+
+    @Test
+    public void testReadOverTheEndOfWhatADamagedSizeAllowsGivesZeros() throws Exception
+    {
+        byte[] stored = {(byte) 0xff, 'a', 'b'};
+        byte[] expected = new byte[100];
+
+        for (HfsPlusCompression compression : Arrays.asList(
+            new AttributeZlibCompression(attribute(stored), header(Integer.MAX_VALUE)),
+            new AttributeLzvnCompression(attribute(stored), header(Integer.MAX_VALUE)),
+            new AttributeType1Compression.Factory().createDecompressor(null, attribute(stored), header(Integer.MAX_VALUE))))
+        {
+            assertArrayEquals(expected, read(compression, 3 * 1032 - 50, 100));
+            assertThrows(IOException.class, () -> read(compression, 3 * 1032, 100));
+        }
+    }
+
+    @Test
+    public void testDamagedStoredLengthIsNotAllocated()
+    {
+        AttributeData damaged = new AttributeData()
+        {
+            @Override
+            public long getSize()
+            {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public void read(HfsPlusFileSystem fs, long fileOffset, ByteBuffer dest) throws IOException
+            {
+                assertTrue("asked for " + dest.remaining(), dest.remaining() <= 128 * 1024);
+                throw new IOException("Failed to read in all the data");
+            }
+        };
+
+        assertThrows(IOException.class, () -> read(new AttributeZlibCompression(damaged, header(100)), 0, 100));
+        assertThrows(IOException.class, () -> read(new AttributeLzvnCompression(damaged, header(100)), 0, 100));
+        assertThrows(IOException.class, () -> read(new AttributeType1Compression(damaged), 0, 100));
+    }
+
+    @Test
+    public void testAttributeLongerThanTheLimitIsCut() throws Exception
+    {
+        byte[] large = randomText(200000);
+        int kept = 128 * 1024 - DecmpfsDiskHeader.LENGTH;
+
+        byte[] read = read(new AttributeType1Compression.Factory().createDecompressor(null, attribute(large), header(large.length)), 0, large.length);
+
+        assertArrayEquals(Arrays.copyOf(Arrays.copyOf(large, kept), large.length), read);
+    }
+
+    @Test
+    public void testType1StoredShorterThanTheHeaderSaysReadsAsZerosAfterIt() throws Exception
+    {
+        HfsPlusCompression compression = new AttributeType1Compression.Factory().createDecompressor(null, attribute(Arrays.copyOf(content, 100)), header(200));
+
+        assertArrayEquals(Arrays.copyOf(Arrays.copyOf(content, 100), 200), read(compression, 0, 200));
+        assertArrayEquals(new byte[50], read(compression, 150, 50));
+    }
+
+    @Test
     public void testFirstReadsFromSeveralThreads() throws Exception
     {
-        byte[] large = randomText(1000000);
+        byte[] large = randomText(200000); // Compresses to about 100 KiB, below the longest attribute.
         AttributeData attribute = attribute(deflate(large));
         ExecutorService executor = Executors.newFixedThreadPool(THREADS);
         try
@@ -188,9 +288,11 @@ public class AttributeCompressionDecodeTest
 
     private static byte[] read(HfsPlusCompression compression, long offset, int length) throws Exception
     {
-        ByteBuffer buffer = ByteBuffer.allocate(length);
-        compression.read(null, offset, buffer);
-        return buffer.array();
+        // Not zeros, as a caller's buffer that is used again holds: what is missing must be written as zeros.
+        byte[] bytes = new byte[length];
+        Arrays.fill(bytes, (byte) 'x');
+        compression.read(null, offset, ByteBuffer.wrap(bytes));
+        return bytes;
     }
 
     private static byte[] randomText(int length)
