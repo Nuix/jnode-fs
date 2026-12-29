@@ -40,8 +40,7 @@ public class LzvnForkCompressionDetails {
         chunkCount = offsetToFirstChunk / 4;
 
         // Read in the offset array data
-        ByteBuffer offsetArrayData = ByteBuffer.allocate(offsetToFirstChunk);
-        forkData.read(fs, 0x0, offsetArrayData);
+        ByteBuffer offsetArrayData = ForkReads.readTable(fs, forkData, 0x0, offsetToFirstChunk);
 
         // Each chunk has an offset from the end of the header
         for (int i = 0; i < chunkCount; i++) {
