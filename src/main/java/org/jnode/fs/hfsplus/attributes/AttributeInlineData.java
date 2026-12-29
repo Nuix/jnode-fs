@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import org.jnode.fs.hfsplus.HfsPlusFileSystem;
 import org.jnode.util.BigEndian;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Attribute data stored inline in the attributes file b-tree ('HFSPlusAttrData').
@@ -11,6 +13,8 @@ import org.jnode.util.BigEndian;
  * @author Luke Quinane
  */
 public class AttributeInlineData extends AttributeData {
+
+    private static final Logger log = LoggerFactory.getLogger(AttributeInlineData.class);
 
     /**
      * The attribute size.
@@ -23,14 +27,20 @@ public class AttributeInlineData extends AttributeData {
     private byte[] attributeData;
 
     /**
-     * Reads in a new inline attribute.
+     * Reads in a new inline attribute. A size longer than what is left of the record is damaged: the attribute is cut
+     * to what the record holds, with a warning.
      *
      * @param source the source buffer to read from.
      * @param offset the offset to read from.
      */
     public AttributeInlineData(byte[] source, int offset) {
         recordType = BigEndian.getUInt32(source, offset);
-        attributeSize = BigEndian.getUInt32(source, offset + 0xc);
+        long recordedSize = BigEndian.getUInt32(source, offset + 0xc);
+        attributeSize = Math.min(recordedSize, source.length - offset - 0x10);
+        if (attributeSize < recordedSize) {
+            log.warn("Damaged attribute: its size is {}, but its record holds only {} bytes", recordedSize,
+                attributeSize);
+        }
 
         attributeData = new byte[(int) attributeSize];
         System.arraycopy(source, offset + 0x10, attributeData, 0, attributeData.length);

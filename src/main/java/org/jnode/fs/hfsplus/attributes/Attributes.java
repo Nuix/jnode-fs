@@ -125,7 +125,8 @@ public class Attributes {
      * @param fileId        the ID of the file to look up the attribute on.
      * @param attributeName the name of the attribute to lookup.
      * @return the attribute data, or possibly {code null}.
-     * @throws IOException if an error occurs.
+     * @throws IOException if an error occurs, or the attribute is stored in blocks of its own and its record does not
+     *     locate all of its size.
      */
     public AttributeData getAttribute(CatalogNodeId fileId, String attributeName) throws IOException {
         if (bthr == null) {
@@ -141,7 +142,17 @@ public class Attributes {
             log.warn("Expected a single attribute but got: " + records);
         }
 
-        return toAttributeData(fileId, records.get(0));
+        AttributeData attribute;
+        try {
+            attribute = toAttributeData(fileId, records.get(0));
+        } catch (IndexOutOfBoundsException | UnsupportedOperationException e) {
+            // Too short for its type, or extents without the record they belong to
+            throw new IOException("The record of attribute " + attributeName + " is damaged", e);
+        }
+        if (attribute instanceof AttributeForkData) {
+            ((AttributeForkData) attribute).checkLocated(fs);
+        }
+        return attribute;
     }
 
     /**
@@ -186,7 +197,8 @@ public class Attributes {
     }
 
     /**
-     * Converts a leaf record into an attribute data.
+     * Converts a leaf record into an attribute data, without the checks of {@link #getAttribute}: the size can be
+     * damaged.
      *
      * @param fileId     the file ID.
      * @param leafRecord the leaf record.
