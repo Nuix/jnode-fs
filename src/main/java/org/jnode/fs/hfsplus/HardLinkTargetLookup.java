@@ -281,10 +281,9 @@ class HardLinkTargetLookup {
      * logged once, when it is remembered for the volume, and is not read again on this volume; later lookups keep it
      * in their exception, and log it at debug level only.
      *
-     * <p>{@link HfsPlusDirectory} reads a listing that failed to load as empty, so an interruption during the load
-     * shows only in the thread's interrupt flag, which is checked before the failure is remembered: an interrupted
-     * load is not remembered. An {@link java.io.InterruptedIOException} that leaves the flag clear (a timed-out read)
-     * cannot be told apart from a damaged listing there, and is remembered as a failed load.</p>
+     * <p>{@link HfsPlusDirectory} throws an interruption during the load, which is not remembered, and reads a listing
+     * that failed to load for any other reason (a timed-out read, {@link java.net.SocketTimeoutException}, too) as
+     * empty, which is remembered as a failed load.</p>
      */
     private HfsPlusEntry findListed(CatalogNodeId linkReference, long linkCnid, MissingReasons reasons,
                                     HardLinkLookupFailures failures) {

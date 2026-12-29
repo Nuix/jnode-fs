@@ -13,6 +13,7 @@ import org.jnode.fs.FSDirectoryId;
 import org.jnode.fs.FSEntry;
 import org.jnode.fs.spi.AbstractFSDirectory;
 import org.jnode.fs.spi.FSEntryTable;
+import org.jnode.fs.util.Interruptions;
 import org.jnode.fs.xfs.directory.BPlusTreeDirectory;
 import org.jnode.fs.xfs.directory.BlockDirectory;
 import org.jnode.fs.xfs.directory.LeafDirectory;
@@ -61,7 +62,7 @@ public class XfsDirectory extends AbstractFSDirectory implements FSDirectoryId {
     }
 
     @Override
-    public FSEntry getEntryById(String id) {
+    public FSEntry getEntryById(String id) throws IOException {
         checkEntriesLoaded();
         return getEntryTable().getById(id);
     }
@@ -161,6 +162,7 @@ public class XfsDirectory extends AbstractFSDirectory implements FSDirectoryId {
             try {
                 fileSystem.getFSApi().read(extOffset, buffer);
             } catch (Exception e) {
+                Interruptions.throwIfInterrupted("reading a directory", e);
                 logger.warn("Failed to read directory entries at offset: {}", extOffset, e);
             }
             final BlockDirectory myBlockDirectory = new BlockDirectory(buffer.array(), 0, fileSystem);
@@ -179,6 +181,7 @@ public class XfsDirectory extends AbstractFSDirectory implements FSDirectoryId {
             try {
                 fileSystem.getFSApi().read(extOffset, buffer);
             } catch (Exception e) {
+                Interruptions.throwIfInterrupted("reading a directory", e);
                 logger.warn("Failed to read directory entries at offset: {}", extOffset, e);
             }
 

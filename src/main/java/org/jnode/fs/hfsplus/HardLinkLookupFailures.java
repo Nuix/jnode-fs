@@ -27,6 +27,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.util.ArrayList;
 import java.util.List;
 import org.jnode.fs.hfsplus.catalog.CatalogNodeId;
+import org.jnode.fs.util.Interruptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,8 +75,8 @@ final class HardLinkLookupFailures {
      * Stops the lookups if the thread was interrupted, or the failure is an interruption (an
      * {@link InterruptedIOException} other than a {@link SocketTimeoutException}, a {@link ClosedByInterruptException}
      * or an {@link InterruptedException}, or one of them as a cause): a lookup cut short says nothing about the
-     * target. A failed listing of a private directory reads as empty, so the thread's interrupt flag
-     * is checked as well.
+     * target. The thread's interrupt flag is checked as well, for a failure that does not say it was
+     * an interruption, and for a lookup that found nothing.
      *
      * @param failure the failure, or {@code null} after a lookup that found nothing.
      * @throws IllegalStateException with the interruption as its cause; the thread's interrupt flag is set.
@@ -91,27 +92,13 @@ final class HardLinkLookupFailures {
      * @param failure the failure, or {@code null}.
      */
     static void stopIfInterrupted(String what, Throwable failure) {
-        Throwable interruption = interruptionIn(failure);
+        Throwable interruption = Interruptions.findIn(failure);
         if (interruption == null && !Thread.currentThread().isInterrupted()) {
             return;
         }
         Thread.currentThread().interrupt();
         throw new IllegalStateException("Interrupted looking up " + what,
             interruption != null ? interruption : new InterruptedException());
-    }
-
-    /**
-     * @return the interruption in the failure or its causes, or {@code null}. A {@link SocketTimeoutException} is an
-     *     {@link InterruptedIOException} but not an interruption: a read that timed out is an ordinary failed lookup.
-     */
-    private static Throwable interruptionIn(Throwable failure) {
-        for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
-            if (t instanceof InterruptedIOException && !(t instanceof SocketTimeoutException) ||
-                t instanceof ClosedByInterruptException || t instanceof InterruptedException) {
-                return t;
-            }
-        }
-        return null;
     }
 
     /**

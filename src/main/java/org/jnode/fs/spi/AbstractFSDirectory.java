@@ -28,6 +28,7 @@ import java.util.Iterator;
 import org.jnode.fs.FSDirectory;
 import org.jnode.fs.FSEntry;
 import org.jnode.fs.ReadOnlyFileSystemException;
+import org.jnode.fs.util.Interruptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
@@ -73,8 +74,9 @@ public abstract class AbstractFSDirectory extends AbstractFSObject implements FS
      * debugging purposes.
      * 
      * @param out
+     * @throws IOException if loading the entries was interrupted.
      */
-    public final void printTo(PrintWriter out) {
+    public final void printTo(PrintWriter out) throws IOException {
         checkEntriesLoaded();
         int freeCount = 0;
         int size = entries.size();
@@ -208,8 +210,13 @@ public abstract class AbstractFSDirectory extends AbstractFSObject implements FS
      * BE CAREFULL : don't call this method from the constructor of this class
      * because it call the method readEntries of the child classes that are not
      * yet initialized (constructed).
+     *
+     * <p>A load that fails is logged, and the directory reads as empty until a later call loads it.</p>
+     *
+     * @throws IOException if the load was interrupted (see {@link Interruptions#isInterrupted}); the thread's interrupt
+     *     flag is then set.
      */
-    protected final void checkEntriesLoaded() {
+    protected final void checkEntriesLoaded() throws IOException {
         log.debug("<<< BEGIN checkEntriesLoaded >>>");
         if (!isEntriesLoaded()) {
             log.debug("checkEntriesLoaded : loading");
@@ -224,6 +231,12 @@ public abstract class AbstractFSDirectory extends AbstractFSObject implements FS
                 }
                 resetDirty();
             } catch (IOException e) {
+                if (Interruptions.isInterrupted(e)) {
+                    // Not an empty directory: the load was cut short. The table stays EMPTY_TABLE, so the next call
+                    // retries.
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
                 Marker fatal = MarkerFactory.getMarker("FATAL");
                 log.error(fatal, "unable to read directory entries", e);
                 // the next time, we will call checkEntriesLoaded()
