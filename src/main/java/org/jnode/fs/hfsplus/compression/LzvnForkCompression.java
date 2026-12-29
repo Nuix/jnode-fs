@@ -26,6 +26,11 @@ public class LzvnForkCompression implements HfsPlusCompression {
     private static final int LZVN_FORK_CHUNK_SIZE = 0x10000;
 
     /**
+     * The LZVN end-of-stream op-code.
+     */
+    private static final byte LZVN_END_OF_STREAM = 0x06;
+
+    /**
      * The LZVN fork compression chunk workspace size.
      */
     private static final int LZVN_FORK_WORKSPACE_SIZE = 0x80000;
@@ -38,7 +43,7 @@ public class LzvnForkCompression implements HfsPlusCompression {
     /**
      * The detail of the fork compression if it is being used.
      */
-    private LzvnForkCompressionDetails lzvnForkCompressionDetails;
+    private volatile LzvnForkCompressionDetails lzvnForkCompressionDetails;
 
     /**
      * Creates a new decompressor.
@@ -67,29 +72,24 @@ public class LzvnForkCompression implements HfsPlusCompression {
 
             // Decompress the chunk
             ByteBuffer uncompressed = ByteBuffer.allocate(LZVN_FORK_WORKSPACE_SIZE);
-            LzvnDecode.LzvnState lzvnState = LzvnDecode.decodeBuffer(compressed, uncompressed);
 
-            int decodedLength = lzvnState.getDestOffset();
-
-            if (decodedLength == 0) {
-                // Zero bytes can be returned if the stream starts with an end-of-stream op-code
-                // That seems to mean that the remainder of the chunk is just uncompressed
-                log.debug("Decode returned zero bytes at offset: " + fileOffset);
+            // A chunk that starts with an end-of-stream op-code is just stored uncompressed after it. The decoder is
+            // not asked: it takes the op-code as 8 bytes long, and fails on a last chunk of a few bytes
+            if (compressed.get(0) == LZVN_END_OF_STREAM ||
+                LzvnDecode.decodeBuffer(compressed, uncompressed).getDestOffset() == 0) {
+                log.debug("Uncompressed chunk at offset: " + fileOffset);
                 compressed.position(1); // Skip the end-of-stream op-code
-                compressed.limit((int) chunkLength);
+                // A damaged length can be more than a chunk: keep what fits
+                compressed.limit((int) Math.min(chunkLength, 1 + LZVN_FORK_CHUNK_SIZE));
                 uncompressed.put(compressed);
-
-                decodedLength = (int) chunkLength - 1;
-
-                if (decodedLength <= 0) {
-                    decodedLength = LZVN_FORK_CHUNK_SIZE;
-                }
             }
 
-            // Copy the data into the destination buffer
-            uncompressed.position((int) fileOffset % LZVN_FORK_CHUNK_SIZE);
-            int copySize = Math.min(dest.remaining(), decodedLength);
-            uncompressed.limit(Math.min(uncompressed.capacity(), uncompressed.position() + copySize));
+            // Copy the data into the destination buffer. A chunk that decodes short (damaged) is zeros up to its end,
+            // apart from a few bytes the decoder can copy past the last one it decoded
+            int positionInChunk = (int) (fileOffset % LZVN_FORK_CHUNK_SIZE);
+            int copySize = Math.min(dest.remaining(), LZVN_FORK_CHUNK_SIZE - positionInChunk);
+            uncompressed.limit(positionInChunk + copySize);
+            uncompressed.position(positionInChunk);
             dest.put(uncompressed);
 
             fileOffset += copySize;

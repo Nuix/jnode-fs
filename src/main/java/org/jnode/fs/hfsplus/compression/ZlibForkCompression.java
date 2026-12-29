@@ -29,7 +29,7 @@ public class ZlibForkCompression implements HfsPlusCompression {
     /**
      * The detail of the fork compression if it is being used.
      */
-    private ZlibForkCompressionDetails zlibForkCompressionDetails;
+    private volatile ZlibForkCompressionDetails zlibForkCompressionDetails;
 
     /**
      * Creates a new decompressor.
@@ -58,6 +58,8 @@ public class ZlibForkCompression implements HfsPlusCompression {
             if (compressed.array()[0] == (byte) 0xff) {
                 // 0xff seems to be a marker for uncompressed data. Skip this byte any just copy the data out.
                 compressed.position(1);
+                // A damaged length can be more than a chunk: keep what fits
+                compressed.limit(Math.min(compressed.capacity(), 1 + ZLIB_FORK_CHUNK_SIZE));
                 uncompressed.put(compressed);
             } else {
                 Inflater inflater = new Inflater();
@@ -70,9 +72,11 @@ public class ZlibForkCompression implements HfsPlusCompression {
                 }
             }
 
-            int copySize = Math.min(dest.remaining(), uncompressed.remaining());
-            uncompressed.position((int) fileOffset % ZLIB_FORK_CHUNK_SIZE);
-            uncompressed.limit(Math.min(uncompressed.capacity(), uncompressed.position() + dest.remaining()));
+            // A chunk that decodes short (damaged) leaves zeros up to the end of the chunk
+            int positionInChunk = (int) (fileOffset % ZLIB_FORK_CHUNK_SIZE);
+            int copySize = Math.min(dest.remaining(), ZLIB_FORK_CHUNK_SIZE - positionInChunk);
+            uncompressed.limit(positionInChunk + copySize);
+            uncompressed.position(positionInChunk);
             dest.put(uncompressed);
 
             fileOffset += copySize;
