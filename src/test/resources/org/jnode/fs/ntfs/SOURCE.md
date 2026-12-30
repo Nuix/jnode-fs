@@ -7,6 +7,8 @@
 `nist-hacking-case.mft.gz` is described in `NTFSMasterFileTableSweepTest`. The `$LogFile` fixtures are described in
 `logfile/SOURCE.md`.
 
+`ntfs-dedup.raw.gz` and `ntfs-dedup.sha256` are not from a third party: `scripts/build-dedup.py` makes them.
+
 ## MIT notice for `xways-sample.mft.gz`
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
