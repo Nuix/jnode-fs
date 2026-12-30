@@ -1,6 +1,7 @@
 package org.jnode.fs.ntfs.dedup;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.junit.Test;
@@ -67,6 +68,35 @@ public class DedupContainerTest {
     }
 
     @Test
+    public void testInterruptedTableIsReadAgain() throws Exception {
+        putTable(0x3000, 1);
+        // The backup names another record only, so on its own it is not enough
+        putTable(0x4000, 1);
+        data.putInt(0x4020, 8);
+        DedupTestData.putRecord(data, NEW_OFFSET, 7, DedupRecord.TYPE_CHUNK, 0, DATA.length, DATA);
+        DedupFileSource whole = DedupTestData.source(data.array());
+        boolean[] interrupted = {false};
+        DedupContainer container = new DedupContainer("test", new DedupFileSource() {
+            @Override
+            public long getLength() {
+                return whole.getLength();
+            }
+
+            @Override
+            public void read(long offset, byte[] dest, int destOffset, int length) throws IOException {
+                if (offset == 0x3000 && !interrupted[0]) {
+                    interrupted[0] = true;
+                    throw new InterruptedIOException("interrupted");
+                }
+                whole.read(offset, dest, destOffset, length);
+            }
+        });
+
+        assertThrows(InterruptedIOException.class, () -> read(container));
+        assertThat(read(container), is(DATA));
+    }
+
+    @Test
     public void testSaysWhyNeitherTableCanBeRead() {
         DedupFileSource whole = DedupTestData.source(data.array());
         IOException e = assertThrows(IOException.class, () -> read(new DedupFileSource() {
@@ -104,7 +134,11 @@ public class DedupContainerTest {
     }
 
     private static byte[] read(DedupFileSource source) throws IOException {
+        return read(new DedupContainer("test", source));
+    }
+
+    private static byte[] read(DedupContainer container) throws IOException {
         DedupRecordLocation location = DedupRecordLocation.read(DedupTestData.location(7, 1, OLD_OFFSET, 1), 0);
-        return new DedupContainer("test", source).read(location, DedupRecord.TYPE_CHUNK, 100, (record, payload) -> payload);
+        return container.read(location, DedupRecord.TYPE_CHUNK, 100, (record, payload) -> payload);
     }
 }

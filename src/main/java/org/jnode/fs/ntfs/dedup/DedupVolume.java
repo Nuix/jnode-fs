@@ -15,6 +15,7 @@ import org.jnode.fs.ntfs.attribute.ReparsePointAttribute;
 import org.jnode.fs.ntfs.attribute.ReparsePointTags;
 import org.jnode.fs.ntfs.index.IndexEntry;
 import org.jnode.fs.ntfs.index.NTFSIndex;
+import org.jnode.fs.util.Interruptions;
 
 /**
  * The chunk stores of an NTFS volume. They are looked for when the first file needs them.
@@ -52,12 +53,16 @@ public final class DedupVolume {
      * @param file         the file's record.
      * @param reparsePoint its dedup reparse point.
      * @return the content. If the chunks cannot be found, it fails when a part that needs them is read.
+     * @throws IOException if the thread was interrupted.
      */
-    public DedupStream open(FileRecord file, ReparsePointAttribute reparsePoint) {
+    public DedupStream open(FileRecord file, ReparsePointAttribute reparsePoint) throws IOException {
         DedupReparseData reparseData;
         try {
             reparseData = new DedupReparseData(reparsePoint.getReparseData(), nameOf(file));
         } catch (IOException | RuntimeException e) {
+            if (Interruptions.isInterruption(e)) {
+                throw e;
+            }
             return openUnreadable(file, asIOException("the dedup reparse point cannot be read", e));
         }
 
@@ -66,6 +71,9 @@ public final class DedupVolume {
         try {
             store = getStore(reparseData.getStoreId());
         } catch (IOException e) {
+            if (Interruptions.isInterruption(e)) {
+                throw e;
+            }
             storeFailure = e;
         }
         return new DedupStream(new RecordSource(file), new DataRunAllocation(file), reparseData, store, storeFailure);
@@ -79,8 +87,9 @@ public final class DedupVolume {
      * @param file   the file's record.
      * @param reason why the reparse point cannot be read.
      * @return the content, or {@code null} if the file cannot be deduplicated.
+     * @throws IOException if the thread was interrupted.
      */
-    public DedupStream openIfPossiblyDeduplicated(FileRecord file, IOException reason) {
+    public DedupStream openIfPossiblyDeduplicated(FileRecord file, IOException reason) throws IOException {
         long length = file.getAttributeTotalSize(NTFSAttribute.Types.DATA, null);
         return new DataRunAllocation(file).isAllocatedUpTo(length) || !hasStores() ? null : openUnreadable(file, reason);
     }
@@ -95,7 +104,7 @@ public final class DedupVolume {
 
     /**
      * Gets a chunk store. A failure is remembered, as for the containers, so that a damaged volume does not search its root
-     * directory again for every file.
+     * directory again for every file. An interruption is not.
      */
     private synchronized DedupChunkStore getStore(String id) throws IOException {
         DedupChunkStore store = stores.get(id);
@@ -115,27 +124,31 @@ public final class DedupVolume {
     /**
      * Checks whether the volume has chunk stores, or may have as it is too damaged to tell.
      */
-    private synchronized boolean hasStores() {
+    private synchronized boolean hasStores() throws IOException {
         listStores();
         return failure != null || !storeDirectories.isEmpty();
     }
 
-    private void listStores() {
+    private void listStores() throws IOException {
         if (storeDirectories != null) {
             return;
         }
-        storeDirectories = new HashMap<>();
+        Map<String, Long> found = new HashMap<>();
         try {
             Long directory = (long) MasterFileTable.SystemFiles.ROOT;
             for (int i = 0; i < CHUNK_STORES.length && directory != null; i++) {
                 directory = find(directory, CHUNK_STORES[i]);
             }
             if (directory != null) {
-                list(directory, storeDirectories);
+                list(directory, found);
             }
         } catch (IOException e) {
+            if (Interruptions.isInterruption(e)) {
+                throw e;
+            }
             failure = e;
         }
+        storeDirectories = found;
     }
 
     /**
@@ -165,7 +178,7 @@ public final class DedupVolume {
      */
     private void visit(long directory, BiPredicate<String, Long> visitor) throws IOException {
         try {
-            Iterator<IndexEntry> entries = new NTFSIndex(volume.getMFT().getRecord(directory), "$I30").iterator();
+            Iterator<IndexEntry> entries = new NTFSIndex(getRecord(directory), "$I30").iterator();
             boolean more = true;
             while (more && entries.hasNext()) {
                 IndexEntry entry = entries.next();
@@ -176,6 +189,12 @@ public final class DedupVolume {
             // The index classes throw these for a damaged directory
             throw asIOException("a directory of the dedup chunk store cannot be read", e);
         }
+    }
+
+    private FileRecord getRecord(long reference) throws IOException {
+        FileRecord record = volume.getMFT().getRecord(reference);
+        record.checkAttributesNotInterrupted();
+        return record;
     }
 
     private static IOException asIOException(String message, Exception e) {
@@ -204,7 +223,7 @@ public final class DedupVolume {
 
         @Override
         public DedupFileSource open(long reference) throws IOException {
-            return new RecordSource(volume.getMFT().getRecord(reference));
+            return new RecordSource(getRecord(reference));
         }
     }
 

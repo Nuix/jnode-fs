@@ -1,8 +1,10 @@
 package org.jnode.fs.ntfs.dedup;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.Map;
 import org.junit.Test;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -63,6 +65,27 @@ public class DedupChunkStoreTest {
             name.equals("Data") ? other.array() : container.array(), Collections.singleton("00000001.00000001.ccc"))));
 
         assertThat(store.getChunk(map(OFFSET, DATA.length), 0).getData(), is(DATA));
+    }
+
+    @Test
+    public void testInterruptionDoesNotGiveADamagedChunk() throws Exception {
+        DedupTestData.putRecord(container, OFFSET, 7, DedupRecord.TYPE_CHUNK, 0, DATA.length, new byte[] {9, 9, 9, 9});
+        DedupContainers.Directory data = new DedupContainers.Directory() {
+            @Override
+            public void list(Map<String, Long> files) throws IOException {
+                throw new InterruptedIOException("interrupted");
+            }
+
+            @Override
+            public DedupFileSource open(long reference) {
+                throw new AssertionError();
+            }
+        };
+        DedupContainers.Directory hotspot =
+            new DedupTestData.TestDirectory(container.array(), Collections.singleton("00000001.00000001.ccc"));
+        DedupChunkStore store = new DedupChunkStore(name -> new DedupContainers(name, name.equals("Data") ? data : hotspot));
+
+        assertThrows(InterruptedIOException.class, () -> store.getChunk(map(OFFSET, DATA.length), 0));
     }
 
     @Test

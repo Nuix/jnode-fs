@@ -3,6 +3,7 @@ package org.jnode.fs.ntfs.attribute;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import org.jnode.fs.ntfs.FileRecord;
+import org.jnode.fs.util.Interruptions;
 
 /**
  * A non-resident NTFS reparse point (symbolic link).
@@ -39,7 +40,7 @@ public class ReparsePointAttributeNonRes extends NTFSNonResidentAttribute implem
     /**
      * Reads the value out of the attribute's clusters and points this structure at it, so the value's fields read
      * from offset zero. A failure is kept and raised again, as the structure would otherwise still point at the
-     * attribute header and the reparse getters would read that as the value.
+     * attribute header and the reparse getters would read that as the value. After an interruption it is read again.
      */
     private void readValue() throws IOException {
         // Reading needs the lock of the record, which may already be held, so a lock of its own could be taken in either order
@@ -67,9 +68,12 @@ public class ReparsePointAttributeNonRes extends NTFSNonResidentAttribute implem
             reset(value, 0);
             valueRead = true;
         } catch (IOException | RuntimeException e) {
-            readFailure = new IOException("Failed to read the non-resident reparse point of " + getFileRecord() +
+            IOException failure = new IOException("Failed to read the non-resident reparse point of " + getFileRecord() +
                 ": " + e.getMessage(), e);
-            throw readFailure;
+            if (!Interruptions.isInterruption(e)) {
+                readFailure = failure;
+            }
+            throw failure;
         }
     }
 

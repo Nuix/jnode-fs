@@ -6,14 +6,15 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jnode.fs.util.Interruptions;
 
 /**
  * The container files in one directory of a chunk store, {@code <ID>.<generation>.ccc} with both in hexadecimal.
  *
  * <p>The directory is listed once, when first needed, and each container is opened once. So the cost of finding a chunk
  * does not grow with the number of containers. If part of the directory cannot be read, that is remembered too: opening the
- * volume again is the way to try again. An opened container is kept too: there is about one for each GiB of the chunk
- * store, and it holds its file record but no chunks.</p>
+ * volume again is the way to try again. An interrupted read is not remembered. An opened container is kept too: there is about
+ * one for each GiB of the chunk store, and it holds its file record but no chunks.</p>
  */
 final class DedupContainers {
 
@@ -81,11 +82,14 @@ final class DedupContainers {
         return container;
     }
 
-    private Map<Long, TreeMap<Long, Long>> listFiles() {
+    private Map<Long, TreeMap<Long, Long>> listFiles() throws IOException {
         Map<String, Long> names = new HashMap<>();
         try {
             directory.list(names);
         } catch (IOException e) {
+            if (Interruptions.isInterruption(e)) {
+                throw e;
+            }
             failure = e;
         }
 

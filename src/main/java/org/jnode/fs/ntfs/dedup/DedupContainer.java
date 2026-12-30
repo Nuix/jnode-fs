@@ -3,6 +3,7 @@ package org.jnode.fs.ntfs.dedup;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import org.jnode.fs.util.Interruptions;
 import org.jnode.util.LittleEndian;
 
 /**
@@ -98,6 +99,9 @@ final class DedupContainer {
                 try {
                     readRedirections(tableOffset, found);
                 } catch (IOException e) {
+                    if (Interruptions.isInterruption(e)) {
+                        throw e;
+                    }
                     failure = e;
                 }
             }

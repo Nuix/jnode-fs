@@ -7,6 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
+import org.jnode.fs.util.Interruptions;
 
 /**
  * A chunk store of a volume. Every deduplicated file of the volume reads through it.
@@ -134,6 +135,10 @@ final class DedupChunkStore {
                     damaged = damaged == null ? new Chunk(data, true) : damaged;
                 }
             } catch (IOException e) {
+                if (Interruptions.isInterruption(e)) {
+                    // The chunk that was not read may be the undamaged one
+                    throw e;
+                }
                 failure = failure == null ? e : failure;
             }
         }
