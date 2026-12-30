@@ -5,21 +5,31 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.jnode.fs.FSFile;
 import org.jnode.fs.FileSystemTestUtils;
+import org.jnode.fs.ntfs.attribute.NTFSAttribute;
 import org.junit.Before;
 import org.junit.Test;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.Assert.assertThrows;
 
 /**
  * Reads the deduplicated files of {@code ntfs-dedup.raw}, a volume made by {@code scripts/build-dedup.py}. Each file is
- * named for its case.
+ * named for its case. {@link NTFSDedupWindowsImageTest} reads a volume that Windows made.
  */
 public class NTFSDedupImageTest {
 
@@ -45,6 +55,38 @@ public class NTFSDedupImageTest {
             actual.put(path, NTFSDedupTestFiles.sha256(getFile(path)));
         }
         assertThat(actual, is(expected));
+    }
+
+    @Test
+    public void testOnlyDeduplicatedFilesHaveADedupStream() throws Exception {
+        assertThat(getRecord("readable/plain.txt").getDedupStream(), is(nullValue()));
+        assertThat(getRecord("readable/short-format.txt").getDedupStream(), is(notNullValue()));
+        assertThat(getRecord("readable/short-format.txt").getDedupStream().getLength(), is(150000L));
+    }
+
+    @Test
+    public void testReadsZerosPastTheEndAsForAnyFile() throws Exception {
+        for (String name : new String[] {"plain.txt", "short-format.txt"}) {
+            FileRecord record = getRecord("readable/" + name);
+            long length = record.getAttributeTotalSize(NTFSAttribute.Types.DATA, null);
+            byte[] read = new byte[10];
+            Arrays.fill(read, (byte) 1);
+            record.readData(length + 1, read, 0, read.length);
+            assertThat(name, read, is(new byte[10]));
+        }
+    }
+
+    @Test
+    public void testTellsWhichPartsAreDamaged() throws Exception {
+        FileRecord damaged = getRecord("readable/damaged-chunk.bin");
+        FileRecord whole = getRecord("readable/short-format.txt");
+        assertThat(damaged.getDedupStream().getDamagedRanges(), is(Collections.emptyMap()));
+
+        damaged.readData(100, new byte[1], 0, 1);
+        whole.readData(0, new byte[150000], 0, 150000);
+
+        assertThat(damaged.getDedupStream().getDamagedRanges(), is(Collections.singletonMap(0L, 70000L)));
+        assertThat(whole.getDedupStream().getDamagedRanges(), is(Collections.emptyMap()));
     }
 
     @Test
@@ -75,6 +117,39 @@ public class NTFSDedupImageTest {
         }
     }
 
+    @Test
+    public void testManyThreadsReadTheSameFiles() throws Exception {
+        String expected = NTFSDedupTestFiles.sha256(getFile("readable/same-chunks.bin"));
+        // Nothing is cached yet for these threads
+        setUp();
+        ExecutorService executor = Executors.newFixedThreadPool(8);
+        try {
+            FSFile file = getFile("readable/same-chunks.bin");
+            Callable<String> task = () -> NTFSDedupTestFiles.sha256(file);
+            for (Future<String> actual : executor.invokeAll(Collections.nCopies(40, task))) {
+                assertThat(actual.get(), is(expected));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testThreadsCannotBlockEachOtherOnTheReparsePoint() throws Exception {
+        FileRecord record = getRecord("readable/recalled.txt");
+        NTFSAttribute reparsePoint = record.findAttributeByType(NTFSAttribute.Types.REPARSE_POINT);
+        assertThat(reparsePoint.isResident(), is(false));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            // A thread that reads the reparse point first must not hold what one that reads the file waits for
+            synchronized (reparsePoint) {
+                assertThat(executor.submit(record::getDedupStream).get(10, TimeUnit.SECONDS), is(notNullValue()));
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private void assertReads(String path, long offset, String text) throws IOException {
         assertThat(readText(getFile(path), offset, text.length()), is(text));
     }
@@ -86,6 +161,10 @@ public class NTFSDedupImageTest {
 
     private FSFile getFile(String path) throws IOException {
         return NTFSDedupTestFiles.getFile(fs, path);
+    }
+
+    private FileRecord getRecord(String path) throws IOException {
+        return ((NTFSFile) getFile(path)).getFileRecord();
     }
 
     private static String readText(FSFile file, long offset, int length) throws IOException {

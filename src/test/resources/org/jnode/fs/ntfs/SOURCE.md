@@ -8,6 +8,12 @@
 `logfile/SOURCE.md`.
 
 `ntfs-dedup.raw.gz` and `ntfs-dedup.sha256` are not from a third party: `scripts/build-dedup.py` makes them.
+`dedup-w2025.sha256` lists the hashes from the manifest of an image that is not in this repository, as it has no stated
+licence. `NTFSDedupWindowsImageTest` says where to get it.
+
+The short reparse format 0x0201 was checked by hand against the `$MFT` and the chunk store in `TEST` of
+<https://github.com/7h3kn0w3r/DedupInspector> (commit `25c1bd5e37d65c8d4e8b055cddc03214bc499903`), which is not in this
+repository for the same reason: 165 files, whose reparse points match their CRC-32 and whose 1,412 chunks match their hashes.
 
 ## MIT notice for `xways-sample.mft.gz`
 

@@ -38,6 +38,8 @@ import org.jnode.fs.ntfs.datarun.CompressedDataRun;
 import org.jnode.fs.ntfs.datarun.CompressionUnitProblem;
 import org.jnode.fs.ntfs.datarun.DataRun;
 import org.jnode.fs.ntfs.datarun.DataRunInterface;
+import org.jnode.fs.ntfs.dedup.DedupStream;
+import org.jnode.fs.ntfs.dedup.DedupVolume;
 import org.jnode.fs.ntfs.wof.WofCompressedStream;
 import org.jnode.fs.ntfs.wof.WofCompressionFormat;
 import org.jnode.fs.util.FSUtils;
@@ -116,6 +118,11 @@ public class FileRecord extends NTFSRecord {
      * including every MFT record fetch, need no lock.
      */
     private volatile WofLookup wofLookup;
+
+    /**
+     * The deduplicated file data, once looked for: empty if the file is not deduplicated. Volatile for the same reason.
+     */
+    private volatile Optional<DedupStream> dedupLookup;
 
     /**
      * Why the attribute list could not be read, if it could not, leaving only the attributes stored here.
@@ -608,7 +615,8 @@ public class FileRecord extends NTFSRecord {
     }
 
     /**
-     * Reads data from the file.
+     * Reads data from the file, as Windows shows it: decompressed if it is WOF compressed (see
+     * {@link #getWofCompressedStream()}), and from the chunk store if it is deduplicated (see {@link #getDedupStream()}).
      *
      * @param fileOffset the offset into the file.
      * @param dest       the destination byte array into which to copy the file data.
@@ -618,17 +626,83 @@ public class FileRecord extends NTFSRecord {
      */
     public void readData(long fileOffset, byte[] dest, int off, int len) throws IOException {
         WofCompressedStream wof = getWofCompressedStream();
-        int wofLength = 0;
+        DedupStream dedup = wof == null ? getDedupStream() : null;
+        int lengthRead = 0;
         if (wof != null) {
-            wofLength = (int) Math.max(0, Math.min(len, wof.getUncompressedSize() - fileOffset));
-            if (wofLength > 0) {
-                wof.read(fileOffset, dest, off, wofLength);
+            lengthRead = (int) Math.max(0, Math.min(len, wof.getUncompressedSize() - fileOffset));
+            if (lengthRead > 0) {
+                wof.read(fileOffset, dest, off, lengthRead);
+            }
+        } else if (dedup != null) {
+            lengthRead = (int) Math.max(0, Math.min(len, dedup.getLength() - fileOffset));
+            if (lengthRead > 0) {
+                dedup.read(fileOffset, dest, off, lengthRead);
             }
         }
 
-        // Explicitly look for the attribute with no name, to avoid getting alternate streams. For a WOF file this
-        // reads what lies past the end from the sparse attribute, so it behaves as any other file does there.
-        readData(NTFSAttribute.Types.DATA, null, fileOffset + wofLength, dest, off + wofLength, len - wofLength, true);
+        // Explicitly look for the attribute with no name, to avoid getting alternate streams. For a WOF or deduplicated
+        // file this reads what lies past the end from the sparse attribute, so it behaves as any other file does there.
+        readData(NTFSAttribute.Types.DATA, null, fileOffset + lengthRead, dest, off + lengthRead, len - lengthRead, true);
+    }
+
+    /**
+     * Gets the file data of a file optimised by the Data Deduplication role of Windows Server.
+     *
+     * <p>Such a file has a dedup reparse point, and an unnamed data attribute that is sparse but carries the real file
+     * size. The data is in the volume's chunk store, except for what was written since the file was optimised.
+     * {@link #readData(long, byte[], int, int)} reads through this. A part of the file whose chunks are missing or
+     * cannot be read fails, rather than reading as zeros. See the {@code org.jnode.fs.ntfs.dedup} package for the known
+     * limits.</p>
+     *
+     * <p>If the reparse point is damaged, or missing although the file is flagged as having one, there is no telling whether
+     * the sparse parts of the file are deduplicated. They fail too if the volume has a chunk store, or is too damaged to
+     * tell, and so do allocated blocks of zeros. Otherwise the file reads as any other.</p>
+     *
+     * @return the data, or {@code null} if the file is not deduplicated.
+     */
+    public DedupStream getDedupStream() {
+        Optional<DedupStream> lookup = dedupLookup;
+        if (lookup == null) {
+            synchronized (this) {
+                lookup = dedupLookup;
+                if (lookup == null) {
+                    lookup = Optional.ofNullable(findDedupStream());
+                    dedupLookup = lookup;
+                }
+            }
+        }
+        return lookup.orElse(null);
+    }
+
+    private DedupStream findDedupStream() {
+        // Finding the chunk store reads the MFT, so the MFT itself cannot be in it
+        if (getVolume() == null || referenceNumber == MasterFileTable.SystemFiles.MFT ||
+            !findAttributesByTypeAndName(NTFSAttribute.Types.DATA, null).hasNext()) {
+            return null;
+        }
+
+        NTFSAttribute attribute = findAttributeByType(NTFSAttribute.Types.REPARSE_POINT);
+        IOException failure = null;
+        if (attribute instanceof ReparsePointAttribute) {
+            ReparsePointAttribute reparsePoint = (ReparsePointAttribute) attribute;
+            try {
+                if (DedupVolume.isDedupReparsePoint(reparsePoint)) {
+                    return getVolume().getDedupVolume().open(this, reparsePoint);
+                }
+                if (!reparsePoint.isWellFormed()) {
+                    failure = new IOException("the reparse point holds other data");
+                }
+            } catch (IOException e) {
+                failure = e;
+            } catch (UncheckedIOException e) {
+                failure = e.getCause();
+            }
+        } else if (attribute == null && isFlaggedAsReparsePoint()) {
+            failure = new IOException("the reparse point is missing");
+        }
+
+        // Without the tag there is no telling whether the sparse parts of the file are deduplicated, or really zeros
+        return failure == null ? null : getVolume().getDedupVolume().openIfPossiblyDeduplicated(this, failure);
     }
 
     /**
@@ -746,9 +820,15 @@ public class FileRecord extends NTFSRecord {
     }
 
     private boolean isFlaggedAsReparsePoint() {
-        StandardInformationAttribute standardInformation = getStandardInformationAttribute();
-        return standardInformation != null &&
-            StandardInformationAttribute.Flags.REPARSE_POINT.isSet(standardInformation.getFlags());
+        try {
+            StandardInformationAttribute standardInformation = getStandardInformationAttribute();
+            return standardInformation != null &&
+                StandardInformationAttribute.Flags.REPARSE_POINT.isSet(standardInformation.getFlags());
+        } catch (IndexOutOfBoundsException e) {
+            // The data of the file may still be intact
+            log.warn("{}:The flags of the file are outside its record", referenceNumber, e);
+            return false;
+        }
     }
 
     /**
