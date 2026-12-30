@@ -31,6 +31,15 @@ final class ReparsePointValue {
     }
 
     /**
+     * Checks a value's tag and its length. Microsoft's tags have the highest bit set, and the others have a GUID between the
+     * header and the data.
+     */
+    static boolean isWellFormed(int tag, int dataLength, int valueLength) {
+        int headerSize = ReparsePointAttribute.REPARSE_HEADER_SIZE + (tag < 0 ? 0 : 16);
+        return tag != 0 && headerSize + dataLength == valueLength;
+    }
+
+    /**
      * Copies the data after the header: the declared data length, cut short to what the attribute holds.
      */
     static byte[] getData(NTFSStructure structure, int valueOffset, int valueLength) throws IOException {

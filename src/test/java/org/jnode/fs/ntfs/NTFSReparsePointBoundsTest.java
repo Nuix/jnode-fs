@@ -49,6 +49,24 @@ public class NTFSReparsePointBoundsTest {
     }
 
     /**
+     * A tag that is not Microsoft's has a GUID that its data length does not count.
+     */
+    @Test
+    public void testWellFormedValueIsAsLongAsItsHeaderSays() throws Exception {
+        assertThat(isWellFormed(ReparsePointTags.IO_REPARSE_TAG_SYMLINK, 16), is(true));
+        assertThat(isWellFormed(ReparsePointTags.IO_REPARSE_TAG_SYMLINK, 15), is(false));
+        assertThat(isWellFormed(0x100, 0), is(true));
+        assertThat(isWellFormed(0x100, 16), is(false));
+        assertThat(isWellFormed(0, 0), is(false));
+    }
+
+    private static boolean isWellFormed(int tag, int declaredLength) throws Exception {
+        byte[] buffer = resident(24, DATA_OFFSET, declaredLength);
+        LittleEndian.setInt32(buffer, DATA_OFFSET, tag);
+        return ((ReparsePointAttributeRes) NTFSTestRecords.attribute(buffer)).isWellFormed();
+    }
+
+    /**
      * A value length longer than the attribute is cut short to the attribute, not read from the next one.
      */
     @Test
