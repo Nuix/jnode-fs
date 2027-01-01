@@ -25,6 +25,7 @@ import java.nio.ByteBuffer;
 
 import lombok.Getter;
 import org.jnode.driver.block.BlockDeviceAPI;
+import org.jnode.fs.ntfs.dedup.DedupVolume;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +59,12 @@ public class NTFSVolume {
     private MasterFileTable mftFileRecord;
 
     private FileRecord rootDirectory;
+
+    /**
+     * The chunk stores that the deduplicated files of this volume read through.
+     */
+    @Getter
+    private final DedupVolume dedupVolume = new DedupVolume(this);
 
     /**
      * Initialize this instance.
