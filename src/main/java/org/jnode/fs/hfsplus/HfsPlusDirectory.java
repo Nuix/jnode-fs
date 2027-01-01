@@ -37,6 +37,7 @@ import org.jnode.fs.hfsplus.catalog.CatalogLeafNode;
 import org.jnode.fs.hfsplus.catalog.CatalogNodeId;
 import org.jnode.fs.hfsplus.tree.LeafRecord;
 import org.jnode.fs.spi.FSEntryTable;
+import org.jnode.fs.util.Interruptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Marker;
@@ -209,8 +210,13 @@ public class HfsPlusDirectory implements FSDirectory, FSDirectoryId {
      * BE CAREFULL : don't call this method from the constructor of this class
      * because it call the method readEntries of the child classes that are not
      * yet initialized (constructed).
+     *
+     * <p>A load that fails is logged, and the directory reads as empty until a later call loads it.</p>
+     *
+     * @throws IOException if the load was interrupted (see {@link Interruptions#isInterrupted}); the thread's interrupt
+     *     flag is then set.
      */
-    protected final void checkEntriesLoaded() {
+    protected final void checkEntriesLoaded() throws IOException {
         if (!isEntriesLoaded()) {
             log.debug("checkEntriesLoaded : loading");
             try {
@@ -225,6 +231,12 @@ public class HfsPlusDirectory implements FSDirectory, FSDirectoryId {
                 }
                 entry.resetDirty();
             } catch (IOException e) {
+                if (Interruptions.isInterrupted(e)) {
+                    // Not an empty directory: the load was cut short. The table stays EMPTY_TABLE, so the next call
+                    // retries.
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
                 Marker fatal = MarkerFactory.getMarker("FATAL");
                 log.error(fatal, "unable to read directory entries", e);
                 // The table is left as it is: still EMPTY_TABLE, so the next call retries. A table another thread

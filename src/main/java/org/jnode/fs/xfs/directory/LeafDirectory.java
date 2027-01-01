@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.jnode.driver.ApiNotFoundException;
 import org.jnode.fs.FSDirectory;
 import org.jnode.fs.FSEntry;
+import org.jnode.fs.util.Interruptions;
 import org.jnode.fs.xfs.XfsDirectory;
 import org.jnode.fs.xfs.XfsEntry;
 import org.jnode.fs.xfs.XfsFileSystem;
@@ -99,6 +100,8 @@ public class LeafDirectory extends XfsObject {
                         extentOffset += blockDirectoryEntry.getOffsetSize();
                     }
                 } catch (Exception e) {
+                    // Not a damaged entry: the rest of the block must not go missing
+                    Interruptions.throwIfInterrupted("reading a directory's entries", e);
                     logger.error("Failed to get extent entries for directory record id {}", directoryRecordId, e);
                 }
             }

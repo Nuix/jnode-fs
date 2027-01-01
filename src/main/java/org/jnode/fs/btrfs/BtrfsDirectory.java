@@ -27,7 +27,7 @@ public class BtrfsDirectory extends AbstractFSDirectory {
     }
 
     @Override
-    public FSEntry getEntryById(String id) {
+    public FSEntry getEntryById(String id) throws IOException {
         checkEntriesLoaded();
         return getEntryTable().getById(id);
     }

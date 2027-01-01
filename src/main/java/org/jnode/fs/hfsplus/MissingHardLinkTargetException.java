@@ -84,8 +84,7 @@ package org.jnode.fs.hfsplus;
  * lists the root directory again, with an error logged each time, as version 2.0.3 did;</li>
  * <li>a private directory whose listing failed to load is logged once and not listed again on that volume; it counts
  * as a failed lookup on every later call (kept in this exception, logged at debug level). An interrupted load is not
- * remembered, unless the interruption left the thread's interrupt flag clear (for example a timed-out read), which
- * cannot be told apart from a damaged listing;</li>
+ * remembered; a timed-out read is, as it cannot be told apart from a damaged listing;</li>
  * <li>a walk of the tree that follows directory hard links can loop on a crafted volume, with or without a private
  * directory data directory: a folder {@code dir_<n>} can contain a link to {@code n}, and with no private directory
  * data directory a folder found by CNID is not checked to be anywhere in particular (it can be an ancestor of the

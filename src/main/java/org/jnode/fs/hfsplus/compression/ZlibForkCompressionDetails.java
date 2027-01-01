@@ -44,8 +44,7 @@ public class ZlibForkCompressionDetails {
         chunkCount = LittleEndian.getInt32(header.array(), 0x104);
 
         // Read in the offset length array data
-        ByteBuffer offsetLengthArrayData = ByteBuffer.allocate(8 * chunkCount);
-        forkData.read(fs, 0x108, offsetLengthArrayData);
+        ByteBuffer offsetLengthArrayData = ForkReads.readTable(fs, forkData, 0x108, 8L * chunkCount);
 
         // Each chunk has an offset from the end of the header and a length stored
         for (int i = 0; i < chunkCount; i++) {

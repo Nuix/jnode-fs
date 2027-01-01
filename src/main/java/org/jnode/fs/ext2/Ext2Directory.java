@@ -34,6 +34,7 @@ import org.jnode.fs.spi.AbstractFSDirectory;
 import org.jnode.fs.spi.AbstractFileSystem;
 import org.jnode.fs.spi.FSEntryTable;
 import org.jnode.fs.util.FSUtils;
+import org.jnode.fs.util.Interruptions;
 import org.jnode.util.LittleEndian;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -414,10 +415,10 @@ public class Ext2Directory extends AbstractFSDirectory implements FSDirectoryId 
             try {
                 return new Ext2Entry(((Ext2FileSystem) getFileSystem()).getINode(dr.getINodeNr()),
                     dr.getFileOffset(), dr.getName(), dr.getType(), fs, Ext2Directory.this);
-            } catch (IOException e) {
-                throw new NoSuchElementException("Root cause: " + e.getMessage());
-            } catch (FileSystemException e) {
-                throw new NoSuchElementException("Root cause: " + e.getMessage());
+            } catch (IOException | FileSystemException e) {
+                NoSuchElementException failure = new NoSuchElementException("Root cause: " + e.getMessage());
+                failure.initCause(e);
+                throw failure;
             }
         }
 
@@ -456,10 +457,15 @@ public class Ext2Directory extends AbstractFSDirectory implements FSDirectoryId 
         Ext2FSEntryIterator it = new Ext2FSEntryIterator(entry);
         ArrayList<FSEntry> entries = new ArrayList<FSEntry>();
 
-        while (it.hasNext()) {
-            final FSEntry entry = it.next();
-            log.debug("readEntries: entry=" + FSUtils.toString(entry, false));
-            entries.add(entry);
+        try {
+            while (it.hasNext()) {
+                final FSEntry entry = it.next();
+                log.debug("readEntries: entry=" + FSUtils.toString(entry, false));
+                entries.add(entry);
+            }
+        } catch (NoSuchElementException e) {
+            Interruptions.throwIfInterrupted("reading a directory's entries", e);
+            throw e;
         }
 
         FSEntryTable table = new FSEntryTable((AbstractFileSystem<?>) getFileSystem(), entries);

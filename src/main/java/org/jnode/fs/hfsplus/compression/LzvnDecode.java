@@ -53,10 +53,7 @@ public final class LzvnDecode {
         LzvnState state = new LzvnState(compressedByteBuffer, decompressedByteBuffer);
         int opLength;
 
-        int decompressedSize = decompressedByteBuffer.remaining();
-        decompressedSize -= 8;
-
-        if (decompressedSize < 8) {
+        if (!decompressedByteBuffer.hasRemaining()) {
             // Empty buffer
             return state;
         }

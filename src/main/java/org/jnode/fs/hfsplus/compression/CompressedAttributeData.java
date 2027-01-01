@@ -5,9 +5,12 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jnode.fs.hfsplus.HfsPlusFile;
 import org.jnode.fs.hfsplus.HfsPlusFileSystem;
 import org.jnode.fs.hfsplus.attributes.AttributeData;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * An implementation of {@link org.jnode.fs.hfsplus.attributes.AttributeData} which reads out compressed data from
@@ -16,6 +19,8 @@ import org.jnode.fs.hfsplus.attributes.AttributeData;
  * @author Luke Quinane
  */
 public class CompressedAttributeData extends AttributeData implements Closeable {
+
+    private static final Logger log = LoggerFactory.getLogger(CompressedAttributeData.class);
 
     /**
      * The HFS+ file.
@@ -33,9 +38,9 @@ public class CompressedAttributeData extends AttributeData implements Closeable 
     private DecmpfsDiskHeader decmpfsDiskHeader;
 
     /**
-     * The decompressor to use to read back the data.
+     * The decompressor to use to read back the data, made by the first read.
      */
-    private HfsPlusCompression decompressor;
+    private final AtomicReference<HfsPlusCompression> decompressor = new AtomicReference<HfsPlusCompression>();
 
     public CompressedAttributeData(HfsPlusFileSystem fs, HfsPlusFile file, AttributeData attributeData) {
         this.file = file;
@@ -77,21 +82,44 @@ public class CompressedAttributeData extends AttributeData implements Closeable 
 
     @Override
     public void read(HfsPlusFileSystem fs, long fileOffset, ByteBuffer dest) throws IOException {
-        if (decompressor == null) {
-
+        HfsPlusCompression current = decompressor.get();
+        if (current == null) {
             if (!fs.getRegisteredCompressionTypes().containsKey(decmpfsDiskHeader.getType())) {
                 throw new UnsupportedOperationException("Unsupported compression type: " + decmpfsDiskHeader);
             }
 
             HfsPlusCompressionFactory factory = fs.getRegisteredCompressionTypes().get(decmpfsDiskHeader.getType());
-            decompressor = factory.createDecompressor(file, attributeData, decmpfsDiskHeader);
+            // Made without a lock, as making one can read the volume or wait for other files. Two first reads at once can
+            // each make one: the second then closes its own and uses the first's
+            HfsPlusCompression created = factory.createDecompressor(file, attributeData, decmpfsDiskHeader);
+            if (decompressor.compareAndSet(null, created)) {
+                current = created;
+            } else {
+                current = decompressor.get();
+                closeSpare(created);
+            }
         }
 
-        decompressor.read(fs, fileOffset, dest);
+        current.read(fs, fileOffset, dest);
     }
 
     @Override
     public void close() throws IOException {
+        close(decompressor.get());
+    }
+
+    /**
+     * Closes a decompressor that is not used. A failure is only logged: the read goes on with the one that is kept.
+     */
+    private static void closeSpare(HfsPlusCompression spare) {
+        try {
+            close(spare);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Error closing a spare decompressor", e);
+        }
+    }
+
+    private static void close(HfsPlusCompression decompressor) throws IOException {
         if (decompressor instanceof Closeable) {
             ((Closeable) decompressor).close();
         }

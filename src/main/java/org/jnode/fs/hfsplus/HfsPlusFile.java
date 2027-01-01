@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jnode.fs.FSFile;
 import org.jnode.fs.FSFileSlackSpace;
 import org.jnode.fs.FSFileStreams;
@@ -70,7 +71,8 @@ public class HfsPlusFile implements FSFile, FSFileSlackSpace, FSFileStreams {
     /**
      * The attribute which contains the compressed file data if this file is compressed.
      */
-    private CompressedAttributeData compressedData;
+    private final AtomicReference<CompressedAttributeData> compressedData =
+        new AtomicReference<CompressedAttributeData>();
 
     public HfsPlusFile(HfsPlusEntry entry) {
         this(entry, false);
@@ -196,20 +198,22 @@ public class HfsPlusFile implements FSFile, FSFileSlackSpace, FSFileStreams {
      * @return the compressed data, or {@code null} if no compressed data was found.
      */
     public CompressedAttributeData getCompressedData() {
-        if (compressedData == null) {
+        if (compressedData.get() == null) {
             try {
                 AttributeData attributeData = getFileSystem().getAttributes().getAttribute(
                     file.getFileId(), DecmpfsDiskHeader.DECMPFS_ATTRIBUTE_NAME);
 
                 if (attributeData != null) {
-                    compressedData = new CompressedAttributeData(getFileSystem(), this, attributeData);
+                    // The first one is kept if two threads get here at once, so that every caller closes the same one
+                    compressedData.compareAndSet(null,
+                        new CompressedAttributeData(getFileSystem(), this, attributeData));
                 }
             } catch (IOException e) {
                 throw new IllegalStateException("Error getting compressed data attribute", e);
             }
         }
 
-        return compressedData;
+        return compressedData.get();
     }
 
     /**
