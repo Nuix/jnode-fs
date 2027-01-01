@@ -26,7 +26,8 @@ import java.net.SocketTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
 
 /**
- * Tells a read cut short by an interruption of the thread from one that failed: the first says nothing about the data.
+ * Tells a read cut short by an interruption of the thread from one that failed: the first says nothing about the data, so
+ * it must not be remembered as a failure. The caller may read again.
  */
 public final class Interruptions {
 
@@ -52,6 +53,17 @@ public final class Interruptions {
     }
 
     /**
+     * Checks whether a failure, or one of its causes, is an interruption (see {@link #findIn}). Unlike
+     * {@link #isInterrupted}, it does not look at the thread's interrupt flag.
+     *
+     * @param failure the failure, or {@code null}.
+     * @return {@code true} if it is.
+     */
+    public static boolean isInterruption(Throwable failure) {
+        return findIn(failure) != null;
+    }
+
+    /**
      * Checks whether a read failed because the thread was interrupted.
      *
      * @param failure the failure.
@@ -59,7 +71,7 @@ public final class Interruptions {
      *     set.
      */
     public static boolean isInterrupted(Throwable failure) {
-        return findIn(failure) != null || Thread.currentThread().isInterrupted();
+        return isInterruption(failure) || Thread.currentThread().isInterrupted();
     }
 
     /**

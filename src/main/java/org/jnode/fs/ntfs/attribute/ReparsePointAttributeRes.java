@@ -40,6 +40,11 @@ public class ReparsePointAttributeRes extends NTFSResidentAttribute implements R
         return ReparsePointValue.getData(this, getAttributeOffset(), getValueLength());
     }
 
+    @Override
+    public boolean isWellFormed() {
+        return ReparsePointValue.isWellFormed(getReparseTag(), getReparseDataLength(), getAttributeLength());
+    }
+
     private void checkHeader() {
         try {
             ReparsePointValue.checkHeader(this, getAttributeOffset(), getValueLength());

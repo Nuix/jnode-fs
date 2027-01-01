@@ -38,9 +38,12 @@ import org.jnode.fs.ntfs.datarun.CompressedDataRun;
 import org.jnode.fs.ntfs.datarun.CompressionUnitProblem;
 import org.jnode.fs.ntfs.datarun.DataRun;
 import org.jnode.fs.ntfs.datarun.DataRunInterface;
+import org.jnode.fs.ntfs.dedup.DedupStream;
+import org.jnode.fs.ntfs.dedup.DedupVolume;
 import org.jnode.fs.ntfs.wof.WofCompressedStream;
 import org.jnode.fs.ntfs.wof.WofCompressionFormat;
 import org.jnode.fs.util.FSUtils;
+import org.jnode.fs.util.Interruptions;
 import org.jnode.util.LittleEndian;
 import org.jnode.util.NumberUtils;
 
@@ -116,6 +119,11 @@ public class FileRecord extends NTFSRecord {
      * including every MFT record fetch, need no lock.
      */
     private volatile WofLookup wofLookup;
+
+    /**
+     * The deduplicated file data, once looked for: empty if the file is not deduplicated. Volatile for the same reason.
+     */
+    private volatile Optional<DedupStream> dedupLookup;
 
     /**
      * Why the attribute list could not be read, if it could not, leaving only the attributes stored here.
@@ -342,9 +350,7 @@ public class FileRecord extends NTFSRecord {
         FileNameAttribute firstNameAttribute = null;
         FileNameAttribute attributeByParentRef = null;
 
-        getFileNameAttributes();
-
-        for (FileNameAttribute fileNameAttribute : fileNameAttributes) {
+        for (FileNameAttribute fileNameAttribute : getFileNameAttributes()) {
             if (firstNameAttribute == null || firstNameAttribute.getNameSpace() != FileNameAttribute.NameSpace.WIN32) {
                 firstNameAttribute = fileNameAttribute;
             }
@@ -381,14 +387,18 @@ public class FileRecord extends NTFSRecord {
      *
      * @return a list of file name attributes.
      */
-    public List<FileNameAttribute> getFileNameAttributes() {
+    public synchronized List<FileNameAttribute> getFileNameAttributes() {
         if (fileNameAttributes == null) {
-            fileNameAttributes = new ArrayList<>(10);
+            List<FileNameAttribute> found = new ArrayList<>(10);
             Iterator<NTFSAttribute> iterator = findAttributesByType(NTFSAttribute.Types.FILE_NAME);
 
             while (iterator.hasNext()) {
-                fileNameAttributes.add((FileNameAttribute) iterator.next());
+                found.add((FileNameAttribute) iterator.next());
             }
+            if (Interruptions.isInterruption(attributeListFailure)) {
+                return found;
+            }
+            fileNameAttributes = found;
         }
 
         return fileNameAttributes;
@@ -400,10 +410,12 @@ public class FileRecord extends NTFSRecord {
      * @return an iterator over attributes stored in this file record.
      */
     public List<NTFSAttribute> getAllStoredAttributes() {
-        if (storedAttributeList == null) {
-            storedAttributeList = readStoredAttributes();
+        List<NTFSAttribute> stored = storedAttributeList;
+        if (stored == null) {
+            stored = readStoredAttributes();
+            storedAttributeList = stored;
         }
-        return storedAttributeList;
+        return stored;
     }
 
     /**
@@ -456,6 +468,10 @@ public class FileRecord extends NTFSRecord {
      * Gets a collection of all attributes in this file record, including any attributes
      * which are stored in other file records referenced from an $ATTRIBUTE_LIST attribute.
      *
+     * <p>If those records cannot be read this gives only the attributes stored here, and so does everything that looks for an
+     * attribute, a name or a size through this. If the thread was interrupted the next call reads them again, so whoever keeps
+     * such a result has to call {@link #checkAttributesNotInterrupted()} first.</p>
+     *
      * @return a collection of all attributes.
      */
     public List<NTFSAttribute> getAllAttributes() {
@@ -478,6 +494,8 @@ public class FileRecord extends NTFSRecord {
      */
     synchronized List<NTFSAttribute> getAllAttributes(FileRecordSupplier recordSupplier) {
         if (attributeList == null) {
+            attributeListFailure = null;
+            attributeListIncomplete = storedAttributeFailure != null;
             try {
                 attributeList = new ArrayList<>(getAllStoredAttributes());
                 if (getAttributeListAttribute() != null) {
@@ -492,12 +510,27 @@ public class FileRecord extends NTFSRecord {
                     log.debug("Final list of attributes for {}:\n{}", referenceNumber, attributeList.stream().map(Objects::toString).collect(Collectors.joining("\n")));
                 }
             } catch (Exception e) {
-                log.error("Error getting attributes for file record: {}, returning stored attributes", referenceNumber, e);
+                boolean interrupted = Interruptions.isInterruption(e);
+                if (interrupted) {
+                    log.debug("Interrupted getting attributes for file record: {}, returning stored attributes", referenceNumber, e);
+                } else {
+                    log.error("Error getting attributes for file record: {}, returning stored attributes", referenceNumber, e);
+                }
                 attributeListFailure = e;
                 attributeListIncomplete = true;
-                attributeList = storedAttributeList != null
+                List<NTFSAttribute> storedHere = storedAttributeList != null
                     ? new ArrayList<>(storedAttributeList)
                     : new ArrayList<NTFSAttribute>();
+                if (interrupted) {
+                    // The next call starts again. The attributes stored here may have the data runs of others added already.
+                    // The attribute list itself is kept, as a subclass may have replaced it
+                    attributeList = null;
+                    storedAttributeList = null;
+                    storedAttributeFailure = null;
+                } else {
+                    attributeList = storedHere;
+                }
+                return storedHere;
             }
         }
 
@@ -608,7 +641,8 @@ public class FileRecord extends NTFSRecord {
     }
 
     /**
-     * Reads data from the file.
+     * Reads data from the file, as Windows shows it: decompressed if it is WOF compressed (see
+     * {@link #getWofCompressedStream()}), and from the chunk store if it is deduplicated (see {@link #getDedupStream()}).
      *
      * @param fileOffset the offset into the file.
      * @param dest       the destination byte array into which to copy the file data.
@@ -618,17 +652,89 @@ public class FileRecord extends NTFSRecord {
      */
     public void readData(long fileOffset, byte[] dest, int off, int len) throws IOException {
         WofCompressedStream wof = getWofCompressedStream();
-        int wofLength = 0;
+        DedupStream dedup = wof == null ? getDedupStream() : null;
+        int lengthRead = 0;
         if (wof != null) {
-            wofLength = (int) Math.max(0, Math.min(len, wof.getUncompressedSize() - fileOffset));
-            if (wofLength > 0) {
-                wof.read(fileOffset, dest, off, wofLength);
+            lengthRead = (int) Math.max(0, Math.min(len, wof.getUncompressedSize() - fileOffset));
+            if (lengthRead > 0) {
+                wof.read(fileOffset, dest, off, lengthRead);
+            }
+        } else if (dedup != null) {
+            lengthRead = (int) Math.max(0, Math.min(len, dedup.getLength() - fileOffset));
+            if (lengthRead > 0) {
+                dedup.read(fileOffset, dest, off, lengthRead);
             }
         }
 
-        // Explicitly look for the attribute with no name, to avoid getting alternate streams. For a WOF file this
-        // reads what lies past the end from the sparse attribute, so it behaves as any other file does there.
-        readData(NTFSAttribute.Types.DATA, null, fileOffset + wofLength, dest, off + wofLength, len - wofLength, true);
+        // Explicitly look for the attribute with no name, to avoid getting alternate streams. For a WOF or deduplicated
+        // file this reads what lies past the end from the sparse attribute, so it behaves as any other file does there.
+        readData(NTFSAttribute.Types.DATA, null, fileOffset + lengthRead, dest, off + lengthRead, len - lengthRead, true);
+    }
+
+    /**
+     * Gets the file data of a file optimised by the Data Deduplication role of Windows Server.
+     *
+     * <p>Such a file has a dedup reparse point, and an unnamed data attribute that is sparse but carries the real file
+     * size. The data is in the volume's chunk store, except for what was written since the file was optimised.
+     * {@link #readData(long, byte[], int, int)} reads through this. A part of the file whose chunks are missing or
+     * cannot be read fails, rather than reading as zeros. See the {@code org.jnode.fs.ntfs.dedup} package for the known
+     * limits.</p>
+     *
+     * <p>If the reparse point is damaged, or missing although the file is flagged as having one, there is no telling whether
+     * the sparse parts of the file are deduplicated. They fail too if the volume has a chunk store, or is too damaged to
+     * tell, and so do allocated blocks of zeros. Otherwise the file reads as any other.</p>
+     *
+     * @return the data, or {@code null} if the file is not deduplicated.
+     * @throws IOException if the thread was interrupted. The next call looks again.
+     */
+    public DedupStream getDedupStream() throws IOException {
+        Optional<DedupStream> lookup = dedupLookup;
+        if (lookup == null) {
+            synchronized (this) {
+                lookup = dedupLookup;
+                if (lookup == null) {
+                    // An interruption leaves this method, so it is not kept
+                    checkAttributesNotInterrupted();
+                    lookup = Optional.ofNullable(findDedupStream());
+                    dedupLookup = lookup;
+                }
+            }
+        }
+        return lookup.orElse(null);
+    }
+
+    private DedupStream findDedupStream() throws IOException {
+        // Finding the chunk store reads the MFT, so the MFT itself cannot be in it
+        if (getVolume() == null || referenceNumber == MasterFileTable.SystemFiles.MFT ||
+            !findAttributesByTypeAndName(NTFSAttribute.Types.DATA, null).hasNext()) {
+            return null;
+        }
+
+        NTFSAttribute attribute = findAttributeByType(NTFSAttribute.Types.REPARSE_POINT);
+        IOException failure = null;
+        if (attribute instanceof ReparsePointAttribute) {
+            ReparsePointAttribute reparsePoint = (ReparsePointAttribute) attribute;
+            try {
+                if (DedupVolume.isDedupReparsePoint(reparsePoint)) {
+                    return getVolume().getDedupVolume().open(this, reparsePoint);
+                }
+                if (!reparsePoint.isWellFormed()) {
+                    failure = new IOException("the reparse point holds other data");
+                }
+            } catch (IOException e) {
+                failure = e;
+            } catch (UncheckedIOException e) {
+                failure = e.getCause();
+            }
+        } else if (attribute == null && isFlaggedAsReparsePoint()) {
+            failure = new IOException("the reparse point is missing");
+        }
+        if (Interruptions.isInterruption(failure)) {
+            throw failure;
+        }
+
+        // Without the tag there is no telling whether the sparse parts of the file are deduplicated, or really zeros
+        return failure == null ? null : getVolume().getDedupVolume().openIfPossiblyDeduplicated(this, failure);
     }
 
     /**
@@ -643,7 +749,8 @@ public class FileRecord extends NTFSRecord {
      * which holds nothing but zeros.</p>
      *
      * @return the stream, or {@code null} if the data is not WOF compressed.
-     * @throws IOException if the data is WOF compressed in a form that cannot be read.
+     * @throws IOException if the data is WOF compressed in a form that cannot be read, or if the thread was interrupted. After an
+     *                     interruption the next call looks again.
      */
     public WofCompressedStream getWofCompressedStream() throws IOException {
         WofLookup lookup = wofLookup;
@@ -651,9 +758,13 @@ public class FileRecord extends NTFSRecord {
             synchronized (this) {
                 lookup = wofLookup;
                 if (lookup == null) {
+                    checkAttributesNotInterrupted();
                     try {
                         lookup = new WofLookup(findWofCompressedStream(), null);
                     } catch (IOException e) {
+                        if (Interruptions.isInterruption(e)) {
+                            throw e;
+                        }
                         // Kept, so that each read of a file that cannot be read fails without looking again
                         lookup = new WofLookup(null, new IOException(
                             "Cannot read the WOF compressed data of " + this + ": " + e.getMessage(), e));
@@ -707,7 +818,8 @@ public class FileRecord extends NTFSRecord {
         } catch (UncheckedIOException e) {
             // Without the tag there is no telling whether this is WOF. Without the stream it could not be read as
             // WOF either way, so leave it to read as any other reparse point does.
-            if (!findAttributesByTypeAndName(NTFSAttribute.Types.DATA, WOF_STREAM_NAME).hasNext()) {
+            if (!Interruptions.isInterruption(e) &&
+                !findAttributesByTypeAndName(NTFSAttribute.Types.DATA, WOF_STREAM_NAME).hasNext()) {
                 return null;
             }
             throw e.getCause();
@@ -746,9 +858,15 @@ public class FileRecord extends NTFSRecord {
     }
 
     private boolean isFlaggedAsReparsePoint() {
-        StandardInformationAttribute standardInformation = getStandardInformationAttribute();
-        return standardInformation != null &&
-            StandardInformationAttribute.Flags.REPARSE_POINT.isSet(standardInformation.getFlags());
+        try {
+            StandardInformationAttribute standardInformation = getStandardInformationAttribute();
+            return standardInformation != null &&
+                StandardInformationAttribute.Flags.REPARSE_POINT.isSet(standardInformation.getFlags());
+        } catch (IndexOutOfBoundsException e) {
+            // The data of the file may still be intact
+            log.warn("{}:The flags of the file are outside its record", referenceNumber, e);
+            return false;
+        }
     }
 
     /**
@@ -796,6 +914,7 @@ public class FileRecord extends NTFSRecord {
             return;
         }
 
+        checkAttributesNotInterrupted();
         Iterator<NTFSAttribute> dataAttrs = findAttributesByTypeAndName(attributeType, streamName);
 
         if (!dataAttrs.hasNext()) {
@@ -1098,6 +1217,19 @@ public class FileRecord extends NTFSRecord {
 
         int freed = (listed + 1) & 0xFFFF;
         return !isInUse() && !holdingRecord.isInUse() && actual == (freed == 0 ? 1 : freed);
+    }
+
+    /**
+     * Fails if the thread was interrupted while the attributes in other records were read, as {@link #getAllAttributes()} then
+     * gives only a part of them. The next call reads them again.
+     *
+     * @throws IOException if it was.
+     */
+    public synchronized void checkAttributesNotInterrupted() throws IOException {
+        getAllAttributes();
+        if (Interruptions.isInterruption(attributeListFailure)) {
+            throw new IOException("Interrupted reading the attributes of record " + referenceNumber, attributeListFailure);
+        }
     }
 
     /**

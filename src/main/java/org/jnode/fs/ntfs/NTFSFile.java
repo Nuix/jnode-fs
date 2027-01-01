@@ -165,6 +165,7 @@ public class NTFSFile implements FSFile, FSFileSlackSpace, FSFileStreams {
     /**
      * Gets the slack space after the file data in its last cluster. For a WOF compressed file that is the slack
      * after the {@value FileRecord#WOF_STREAM_NAME} stream, as the unnamed data attribute holds no clusters.
+     * For a deduplicated file it is that of the file's own last cluster, and zeros if that is in the chunk store.
      */
     @Override
     public byte[] getSlackSpace() throws IOException {

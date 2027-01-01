@@ -21,8 +21,11 @@
 package org.jnode.fs.ntfs.index;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import org.jnode.fs.ntfs.FileRecord;
 import org.jnode.fs.ntfs.attribute.NTFSAttribute;
 import org.jnode.util.Queue;
@@ -125,7 +128,15 @@ public final class NTFSIndex {
      * @return the matching node, or {@code null} if no match is found.
      */
     public IndexEntry searchSubTree(IndexEntry topEntry, IndexSearchCallback callback) {
+        return searchSubTree(topEntry, callback, new HashSet<>());
+    }
+
+    private IndexEntry searchSubTree(IndexEntry topEntry, IndexSearchCallback callback, Set<Long> visitedVcns) {
         if (!topEntry.hasSubNodes()) {
+            return null;
+        }
+        if (!visitedVcns.add(topEntry.getSubnodeVCN())) {
+            log.warn("Index block {} is referred to more than once", topEntry.getSubnodeVCN());
             return null;
         }
 
@@ -143,14 +154,14 @@ public final class NTFSIndex {
             IndexEntry entry = iterator.next();
 
             if (entry.isLastIndexEntryInSubnode()) {
-                return searchSubTree(entry, callback);
+                return searchSubTree(entry, callback, visitedVcns);
             } else {
                 int compareResult = callback.visitAndCompareEntry(entry);
 
                 if (compareResult == 0) {
                     return entry;
                 } else if (compareResult < 0) {
-                    return searchSubTree(entry, callback);
+                    return searchSubTree(entry, callback, visitedVcns);
                 } else {
                     // Maybe in a subsequent node, continue iterating
                 }
@@ -173,6 +184,11 @@ public final class NTFSIndex {
          * not been visited.
          */
         private final Queue<IndexEntry> subNodeEntries = new Queue<IndexEntry>();
+
+        /**
+         * The index blocks already read, so that a damaged index whose blocks refer to each other ends.
+         */
+        private final Set<Long> visitedVcns = new HashSet<>();
 
         /** Iterator of current part of the index */
         private Iterator<IndexEntry> currentIterator;
@@ -239,6 +255,11 @@ public final class NTFSIndex {
 
                 log.debug("hasNext: read next indexblock");
                 final IndexEntry entry = subNodeEntries.get();
+                if (!visitedVcns.add(entry.getSubnodeVCN())) {
+                    log.warn("Index block {} is referred to more than once", entry.getSubnodeVCN());
+                    currentIterator = Collections.emptyIterator();
+                    continue;
+                }
                 final IndexRoot indexRoot = getIndexRootAttribute().getRoot();
                 final IndexBlock indexBlock;
                 try {

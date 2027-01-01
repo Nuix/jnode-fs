@@ -42,6 +42,15 @@ public interface ReparsePointAttribute {
     byte[] getReparseData() throws IOException;
 
     /**
+     * Checks that the value has a tag and is as long as its header says. One that is not has been overwritten or damaged, so
+     * its tag says nothing about the file.
+     *
+     * @return {@code true} if it is.
+     * @throws UncheckedIOException if the value cannot be read, or its header lies outside the attribute.
+     */
+    boolean isWellFormed();
+
+    /**
      * Gets the attribute's file record.
      *
      * @return the file record.
