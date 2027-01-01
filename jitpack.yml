@@ -1,0 +1,4 @@
+# Build with the Maven of the JitPack machine. Without this, JitPack generates a Maven wrapper, and on some of its machines
+# the wrapper's download address is wrong (404), so the release is not built.
+install:
+  - mvn -B clean install -DskipTests
